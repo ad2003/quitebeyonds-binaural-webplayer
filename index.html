@@ -1163,6 +1163,13 @@
             KU100: OFF
           </button>
         </div>
+        <button onclick="calOpen()"
+          style="width:100%;margin-top:4px;background:transparent;border:1px solid var(--accent);
+          border-radius:3px;color:var(--accent);font-family:'Space Mono',monospace;
+          font-size:0.56rem;padding:4px 6px;cursor:pointer;transition:all .15s;"
+          title="Lautsprecher-Richtungen nach Gehör einstellen und als ash-kalibrierung.json für ash-atmos speichern">
+          🎯 Kalibrieren (ash-atmos)
+        </button>
         <input type="file" id="ku100SofaInput" accept=".sofa" style="display:none" onchange="loadKU100SOFA(this)">
         <div id="ku100Progress" style="display:none;margin-top:5px;">
           <div style="background:rgba(255,255,255,0.05);border-radius:2px;height:3px;overflow:hidden;">
@@ -12912,6 +12919,342 @@ window.addEventListener('load', () => {
 
   Logger.info('[init] Studio Module initialisiert ✓');
 });
+</script>
+
+<!-- ═══════════════════════════════════════════════════════════════════
+     ASH-ATMOS CALIBRATION — move each virtual speaker until it is heard
+     exactly at its target position; export ash-kalibrierung.json for
+     make_ir.py (Atmos-Audio-Toolset). Uses the loaded SOFA with the same
+     nearest-direction lookup as make_ir.py, so the IR heard here is the IR
+     used in the film.
+     ═══════════════════════════════════════════════════════════════════ -->
+<style>
+  #calModal{display:none;position:fixed;inset:0;z-index:5000;background:rgba(5,7,10,.86);
+    font-family:'Syne',system-ui,sans-serif;color:var(--text);overflow:auto}
+  #calModal .cal-box{max-width:1040px;margin:28px auto;background:var(--bg-panel);border:1px solid var(--border);
+    border-radius:10px;padding:18px 22px}
+  #calModal h2{margin:0;font-size:1.15rem;font-weight:800}
+  #calModal .cal-sub{color:var(--text-dim);font-size:.78rem;margin-top:2px}
+  #calModal .cal-top{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
+  #calModal .cal-x{background:none;border:none;color:var(--text-dim);font-size:1.3rem;cursor:pointer}
+  #calModal .cal-warn{margin-top:12px;padding:10px 12px;border:1px solid var(--warn);border-radius:6px;
+    color:var(--warn);font-size:.82rem;display:none}
+  #calModal .cal-grid{display:grid;grid-template-columns:240px 1fr;gap:18px;margin-top:14px}
+  #calModal .cal-list button{display:flex;width:100%;justify-content:space-between;align-items:center;gap:6px;
+    background:var(--bg-card);border:1px solid var(--border);border-radius:6px;color:var(--text);
+    font-family:'Space Mono',monospace;font-size:.72rem;padding:6px 9px;margin-bottom:4px;cursor:pointer;text-align:left}
+  #calModal .cal-list button.sel{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent) inset}
+  #calModal .cal-list .off{color:var(--warn)} #calModal .cal-list .ok{color:var(--success)}
+  #calModal .cal-main{background:var(--bg-card);border:1px solid var(--border);border-radius:8px;padding:14px}
+  #calModal .cal-ch{font-size:1.5rem;font-weight:800}
+  #calModal .cal-goal{color:var(--text-dim);font-size:.85rem;margin:2px 0 10px}
+  #calModal .cal-views{display:flex;gap:14px;flex-wrap:wrap;justify-content:center}
+  #calModal canvas{background:var(--bg-deep);border-radius:8px}
+  #calModal .cal-now{font-family:'Space Mono',monospace;font-size:.8rem;text-align:center;margin:10px 0 4px;min-height:1.3em}
+  #calModal .cal-hint{color:var(--text-dim);font-size:.75rem;text-align:center;min-height:1.2em}
+  #calModal .cal-ctl{display:flex;flex-wrap:wrap;gap:6px;justify-content:center;margin-top:10px}
+  #calModal .cal-ctl button,#calModal .cal-bar button,#calModal .cal-bar select{background:var(--bg-panel);border:1px solid var(--border);
+    color:var(--text);border-radius:6px;padding:6px 11px;font-family:'Space Mono',monospace;font-size:.72rem;cursor:pointer}
+  #calModal .cal-ctl button:hover,#calModal .cal-bar button:hover{border-color:var(--accent)}
+  #calModal .cal-ctl .primary{border-color:var(--accent);color:var(--accent)}
+  #calModal .cal-ctl .on{background:var(--accent);color:#000}
+  #calModal .cal-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:14px}
+  #calModal .cal-bar .sp{flex:1}
+  #calModal .cal-help{color:var(--text-dim);font-size:.74rem;line-height:1.5;margin-top:12px;border-top:1px solid var(--border);padding-top:10px}
+  #calModal kbd{font-family:'Space Mono',monospace;font-size:.68rem;border:1px solid var(--border);border-radius:3px;padding:0 4px}
+  @media (max-width:760px){#calModal .cal-grid{grid-template-columns:1fr}}
+</style>
+<div id="calModal" role="dialog" aria-modal="true" aria-labelledby="calTitle">
+  <div class="cal-box">
+    <div class="cal-top">
+      <div><h2 id="calTitle">🎯 Kalibrierung für ash-atmos</h2>
+        <div class="cal-sub">Schiebe jeden Ton, bis er genau an seiner Zielposition klingt. Das Ergebnis geht als <code>ash-kalibrierung.json</code> in ash-atmos.</div></div>
+      <button class="cal-x" onclick="calClose()" title="Schließen (Esc)">✕</button>
+    </div>
+    <div class="cal-warn" id="calWarn"></div>
+    <div class="cal-bar">
+      <span style="font-size:.78rem;color:var(--text-dim)">Layout</span>
+      <select id="calLayout" onchange="calSetLayout(this.value)">
+        <option value="716">7.1.6 (mit Decke hinten)</option>
+        <option value="714">7.1.4</option>
+      </select>
+      <span style="font-size:.78rem;color:var(--text-dim)">Signal</span>
+      <select id="calSignal" onchange="calSignalChanged()">
+        <option value="pulse">Rauschpulse</option>
+        <option value="noise">Dauerrauschen</option>
+      </select>
+      <span style="font-size:.78rem;color:var(--text-dim)">Lautstärke</span>
+      <input type="range" id="calVol" min="-40" max="0" value="-14" oninput="calVolChanged()" style="width:110px">
+      <span class="sp"></span>
+      <span id="calSofaName" style="font-family:'Space Mono',monospace;font-size:.68rem;color:var(--text-dim)"></span>
+    </div>
+    <div class="cal-grid">
+      <div class="cal-list" id="calList"></div>
+      <div class="cal-main">
+        <div class="cal-ch" id="calCh">FC</div>
+        <div class="cal-goal" id="calGoal"></div>
+        <div class="cal-views">
+          <canvas id="calTop" width="260" height="260" title="Draufsicht, vorne oben"></canvas>
+          <canvas id="calSide" width="260" height="260" title="Höhe"></canvas>
+        </div>
+        <div class="cal-now" id="calNow"></div>
+        <div class="cal-hint" id="calHint"></div>
+        <div class="cal-ctl">
+          <button onclick="calMove(5,0)" title="Pfeil links">◀ links</button>
+          <button onclick="calMove(-5,0)" title="Pfeil rechts">rechts ▶</button>
+          <button onclick="calMove(0,5)" title="Pfeil hoch">▲ höher</button>
+          <button onclick="calMove(0,-5)" title="Pfeil runter">▼ tiefer</button>
+        </div>
+        <div class="cal-ctl">
+          <button id="calPlayBtn" class="primary" onclick="calTogglePlay()">▶ Abspielen</button>
+          <button id="calAbBtn" onclick="calToggleAB()" title="Taste B: Standardposition zum Vergleich">B: Standard hören</button>
+          <button onclick="calReset()" title="Taste R">Zurücksetzen</button>
+          <button class="primary" onclick="calNext()" title="Enter">Passt – weiter ↵</button>
+        </div>
+      </div>
+    </div>
+    <div class="cal-bar">
+      <button onclick="calExport()">⬇ ash-kalibrierung.json speichern</button>
+      <button onclick="document.getElementById('calImport').click()">Datei laden</button>
+      <input type="file" id="calImport" accept=".json" style="display:none" onchange="calImportFile(this)">
+      <button onclick="calResetAll()">Alles zurücksetzen</button>
+    </div>
+    <div class="cal-help">
+      <b>So geht's:</b> Kopfhörer wie beim Filmschauen: Kopfhörer-Korrektur (Equalizer APO) <b>an</b>, ASH-Raumsimulation <b>aus</b>.
+      Dieselbe SOFA laden wie in ash-atmos. Am besten vor dem Bildschirm sitzen: der Center gehört auf die Bildmitte, L/R an die Bildränder.
+      Tasten: <kbd>←</kbd><kbd>→</kbd> seitlich, <kbd>↑</kbd><kbd>↓</kbd> Höhe (5°-Schritte = Messraster der SOFA),
+      <kbd>Leertaste</kbd> Abspielen, <kbd>B</kbd> Standardposition zum Vergleich, <kbd>R</kbd> zurück, <kbd>Enter</kbd> weiter.
+      Die gespeicherte Datei neben <code>ash-atmos.ps1</code> legen – ash-atmos fragt dann, ob es sie verwenden soll (nur bei ITU-Geometrie).
+    </div>
+  </div>
+</div>
+<script>
+(function () {
+  // Targets = make_ir.py ITU (az counter-clockwise from front = left positive, el up)
+  const TARGETS = {
+    '714': [['FL',30,0],['FR',-30,0],['FC',0,0],['SL',110,0],['SR',-110,0],['RL',150,0],['RR',-150,0],
+            ['TFL',70,45],['TFR',-70,45],['TSL',110,45],['TSR',-110,45]],
+  };
+  TARGETS['716'] = TARGETS['714'].concat([['TRL',150,45],['TRR',-150,45]]);
+  const KEY = 'ashCalibration_v1';
+  const st = { layout: '716', idx: 0, ch: {}, done: {}, playing: false, ab: false, src: null, voice: null,
+               out: null, flip: false, vecs: null, norm: 1, elMin: -45, elMax: 60, sofaName: '' };
+  const wrap = a => { a = ((a % 360) + 540) % 360 - 180; return a === -180 ? 180 : a; };
+  const unit = (az, el) => { const a = az * Math.PI / 180, e = el * Math.PI / 180;
+    return [Math.cos(e) * Math.cos(a), Math.cos(e) * Math.sin(a), Math.sin(e)]; };
+
+  function load() { try { const s = JSON.parse(localStorage.getItem(KEY) || '{}');
+    if (s.layout) st.layout = s.layout; st.ch = s.ch || {}; st.done = s.done || {}; } catch (_) {} }
+  function save() { try { localStorage.setItem(KEY, JSON.stringify({ layout: st.layout, ch: st.ch, done: st.done })); } catch (_) {} }
+  const targets = () => TARGETS[st.layout];
+  const cur = () => targets()[st.idx];
+  function pos(name) { const t = targets().find(x => x[0] === name);
+    return st.ch[name] ? st.ch[name] : { az: t[1], el: t[2] }; }
+
+  // ── SOFA: same lookup as make_ir.py (unit vectors, largest dot product, L/R check at 90 deg) ──
+  function prepSofa() {
+    const E = (typeof ku100State !== 'undefined' && ku100State.loaded) ? ku100State.entries : [];
+    if (!E.length) { st.vecs = null; return false; }
+    if (st.vecs && st.vecs.length === E.length && st.sofaName === ku100State.fileName) return true;
+    st.vecs = E.map(e => unit(e.az, e.el));
+    st.sofaName = ku100State.fileName || 'SOFA';
+    st.elMin = Math.max(-60, Math.min(...E.map(e => e.el)));
+    st.elMax = Math.min(90, Math.max(...E.map(e => e.el)));
+    const energy = (b, c) => { const d = b.getChannelData(c); let s = 0; for (let i = 0; i < d.length; i++) s += d[i] * d[i]; return s; };
+    const b90 = E[nearestRaw(90, 0)].buf;
+    st.flip = energy(b90, 1) > energy(b90, 0);
+    const bc = E[nearest(0, 0)].buf;
+    st.norm = 1 / Math.sqrt((energy(bc, 0) + energy(bc, 1)) / 2 + 1e-12);
+    return true;
+  }
+  function nearestRaw(az, el) { const u = unit(az, el); let best = 0, bv = -2;
+    st.vecs.forEach((v, i) => { const d = v[0] * u[0] + v[1] * u[1] + v[2] * u[2]; if (d > bv) { bv = d; best = i; } });
+    return best; }
+  function nearest(az, el) { return nearestRaw(st.flip ? -az : az, el); }
+  function sofaPoint(az, el) { const e = ku100State.entries[nearest(az, el)]; return { e, az: st.flip ? wrap(-e.az) : wrap(e.az), el: e.el }; }
+
+  // ── audio ──
+  function signalBuffer(ctx) {
+    const sr = ctx.sampleRate, len = Math.floor(sr * 2), buf = ctx.createBuffer(1, len, sr), d = buf.getChannelData(0);
+    let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
+    const pulse = document.getElementById('calSignal').value === 'pulse';
+    for (let i = 0; i < len; i++) {
+      const w = Math.random() * 2 - 1;
+      b0 = 0.99886 * b0 + w * 0.0555179; b1 = 0.99332 * b1 + w * 0.0750759; b2 = 0.96900 * b2 + w * 0.1538520;
+      b3 = 0.86650 * b3 + w * 0.3104856; b4 = 0.55000 * b4 + w * 0.5329522; b5 = -0.7616 * b5 - w * 0.0168980;
+      let v = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362) * 0.11; b6 = w * 0.115926;
+      if (pulse) { // 3 x 220 ms bursts, 130 ms gaps, then pause
+        const t = i / sr, k = Math.floor(t / 0.35), p = t - k * 0.35;
+        const on = k < 3 && p < 0.22; const fade = Math.min(p / 0.01, (0.22 - p) / 0.01, 1);
+        v *= on ? Math.max(0, fade) : 0;
+      }
+      d[i] = v;
+    }
+    return buf;
+  }
+  function volGain() { return Math.pow(10, (+document.getElementById('calVol').value) / 20); }
+  function makeVoice(ctx, az, el) {
+    const conv = ctx.createConvolver(); conv.normalize = false; conv.buffer = sofaPoint(az, el).e.buf;
+    const g = ctx.createGain(); g.gain.value = 0;
+    st.src.connect(conv); conv.connect(g); g.connect(st.out);
+    g.gain.setTargetAtTime(1, ctx.currentTime, 0.015);
+    return { conv, g };
+  }
+  function heardPos() { const c = cur(); return st.ab ? { az: c[1], el: c[2] } : pos(c[0]); }
+  function route() {
+    if (!st.playing) return;
+    const ctx = getAudioContext(), p = heardPos(), old = st.voice;
+    st.voice = makeVoice(ctx, p.az, p.el);
+    if (old) { old.g.gain.setTargetAtTime(0, ctx.currentTime, 0.015);
+      setTimeout(() => { try { st.src.disconnect(old.conv); old.g.disconnect(); } catch (_) {} }, 200); }
+  }
+  function start() {
+    if (!prepSofa()) { warn(); return; }
+    const ctx = getAudioContext();
+    try { if (typeof stopAllAudio === 'function') stopAllAudio(); } catch (_) {}
+    st.out = ctx.createGain(); st.out.gain.value = volGain() * st.norm * 0.5; st.out.connect(ctx.destination);
+    st.src = ctx.createBufferSource(); st.src.buffer = signalBuffer(ctx); st.src.loop = true;
+    st.playing = true; st.voice = null; route(); st.src.start();
+    render();
+  }
+  function stop() {
+    if (st.src) { try { st.src.stop(); } catch (_) {} }
+    if (st.out) { try { st.out.disconnect(); } catch (_) {} }
+    st.src = null; st.voice = null; st.out = null; st.playing = false; render();
+  }
+
+  // ── UI ──
+  const name = n => ({ FL: 'Links vorne', FR: 'Rechts vorne', FC: 'Center', SL: 'Links Seite', SR: 'Rechts Seite',
+    RL: 'Links hinten', RR: 'Rechts hinten', TFL: 'Decke vorne links', TFR: 'Decke vorne rechts', TSL: 'Decke Seite links',
+    TSR: 'Decke Seite rechts', TRL: 'Decke hinten links', TRR: 'Decke hinten rechts' }[n] || n);
+  const dirText = (az, el) => { const a = wrap(az);
+    const side = a === 0 ? 'mittig' : a === 180 ? 'hinten mittig' : (a > 0 ? 'links ' : 'rechts ') + Math.abs(a) + '°';
+    return side + ', ' + (el === 0 ? 'Ohrhöhe' : el > 0 ? el + '° hoch' : Math.abs(el) + '° tief'); };
+  function offText(n) { const t = targets().find(x => x[0] === n), p = pos(n);
+    const da = wrap(p.az - t[1]), de = p.el - t[2]; if (!da && !de) return '';
+    const parts = []; if (da) parts.push((da > 0 ? '◀' : '▶') + Math.abs(da) + '°'); if (de) parts.push((de > 0 ? '▲' : '▼') + Math.abs(de) + '°');
+    return parts.join(' '); }
+  function warn() {
+    const w = document.getElementById('calWarn');
+    const ok = typeof ku100State !== 'undefined' && ku100State.loaded && ku100State.entries.length;
+    w.style.display = ok ? 'none' : 'block';
+    w.innerHTML = ok ? '' : 'Noch keine SOFA geladen. Bitte dieselbe ASH-SOFA wie in ash-atmos laden (z. B. 4128C, High-Export): ' +
+      '<button onclick="document.getElementById(\'ku100SofaInput\').click()" style="margin-left:6px">🎧 SOFA laden</button>';
+  }
+  function render() {
+    warn();
+    const hasSofa = prepSofa();
+    document.getElementById('calLayout').value = st.layout;
+    document.getElementById('calSofaName').textContent = hasSofa ? '📄 ' + st.sofaName : '';
+    const list = document.getElementById('calList');
+    list.innerHTML = targets().map((t, i) => {
+      const o = offText(t[0]);
+      return `<button class="${i === st.idx ? 'sel' : ''}" onclick="calSelect(${i})"><span>${t[0]}</span>` +
+        `<span class="${o ? 'off' : ''}">${o || (st.done[t[0]] ? '' : '–')}</span>` +
+        `<span class="ok">${st.done[t[0]] ? '✓' : ''}</span></button>`;
+    }).join('');
+    const c = cur(), p = pos(c[0]);
+    document.getElementById('calCh').textContent = c[0] + ' – ' + name(c[0]);
+    document.getElementById('calGoal').textContent = 'Ziel: ' + dirText(c[1], c[2]) +
+      (c[0] === 'FC' ? ' (Bildmitte)' : c[0] === 'FL' || c[0] === 'FR' ? ' (Bildrand)' : '');
+    let now = 'Eingestellt: ' + dirText(p.az, p.el), hint = '';
+    if (hasSofa) {
+      const sp = sofaPoint(p.az, p.el);
+      now += `  ·  SOFA-Punkt ${sp.az.toFixed(1)}° / ${sp.el.toFixed(1)}°`;
+      const dev = Math.acos(Math.max(-1, Math.min(1, unit(p.az, p.el).reduce((s, v, i) => s + v * unit(sp.az, sp.el)[i], 0)))) * 180 / Math.PI;
+      if (dev > 3) hint = `Die SOFA hat hier keinen eigenen Messpunkt (${dev.toFixed(0)}° daneben) – ein höherer ASH-Export (High) misst feiner.`;
+    }
+    if (st.ab) hint = 'Du hörst gerade die Standardposition (B). Nochmal B drücken = deine Einstellung.';
+    document.getElementById('calNow').textContent = now;
+    document.getElementById('calHint').textContent = hint;
+    const pb = document.getElementById('calPlayBtn'); pb.textContent = st.playing ? '■ Stopp' : '▶ Abspielen';
+    const ab = document.getElementById('calAbBtn'); ab.classList.toggle('on', st.ab);
+    drawTop(c, p); drawSide(c, p);
+  }
+  function css(v) { return getComputedStyle(document.body).getPropertyValue(v).trim() || '#888'; }
+  function drawTop(c, p) {
+    const cv = document.getElementById('calTop'), x = cv.getContext('2d'), W = cv.width, m = W / 2, R = W * 0.38;
+    x.clearRect(0, 0, W, W);
+    x.strokeStyle = css('--border'); x.lineWidth = 1; x.beginPath(); x.arc(m, m, R, 0, 7); x.stroke();
+    x.fillStyle = css('--text-dim'); x.font = '11px Space Mono, monospace'; x.textAlign = 'center';
+    x.fillText('vorne', m, 14); x.fillText('hinten', m, W - 5);
+    x.fillStyle = css('--bg-card'); x.strokeStyle = css('--text-dim'); x.beginPath(); x.arc(m, m, 13, 0, 7); x.fill(); x.stroke();
+    x.beginPath(); x.moveTo(m - 4, m - 12); x.lineTo(m, m - 19); x.lineTo(m + 4, m - 12); x.stroke();
+    // screen width hint (+-30)
+    x.strokeStyle = css('--border'); x.lineWidth = 4; x.beginPath(); x.arc(m, m, R + 12, -Math.PI / 2 - Math.PI / 6, -Math.PI / 2 + Math.PI / 6); x.stroke();
+    const pt = (az, r) => [m - r * Math.sin(az * Math.PI / 180), m - r * Math.cos(az * Math.PI / 180)];
+    targets().forEach(t => { const [px, py] = pt(t[1], t[2] > 0 ? R * 0.55 : R); x.fillStyle = css('--border'); x.beginPath(); x.arc(px, py, 3, 0, 7); x.fill(); });
+    const rr = c[2] > 0 ? R * 0.55 : R;
+    let [tx, ty] = pt(c[1], rr); x.strokeStyle = css('--success'); x.lineWidth = 2; x.beginPath(); x.arc(tx, ty, 11, 0, 7); x.stroke();
+    let [qx, qy] = pt(p.az, rr); x.fillStyle = st.ab ? css('--text-dim') : css('--accent'); x.beginPath(); x.arc(qx, qy, 7, 0, 7); x.fill();
+  }
+  function drawSide(c, p) {
+    const cv = document.getElementById('calSide'), x = cv.getContext('2d'), W = cv.width, cx = 60, cy = W / 2, R = W * 0.62;
+    x.clearRect(0, 0, W, W);
+    x.strokeStyle = css('--border'); x.lineWidth = 1; x.beginPath(); x.arc(cx, cy, R, -Math.PI / 2, Math.PI / 4); x.stroke();
+    x.beginPath(); x.moveTo(cx, cy); x.lineTo(cx + R + 8, cy); x.stroke();
+    x.fillStyle = css('--text-dim'); x.font = '11px Space Mono, monospace'; x.textAlign = 'left';
+    x.fillText('Höhe', 8, 16); x.fillText('0°', cx + R + 10, cy + 4);
+    [30, 60, -30].forEach(e => { const a = -e * Math.PI / 180; x.fillText(e + '°', cx + (R + 8) * Math.cos(a), cy + (R + 8) * Math.sin(a) + 4); });
+    x.fillStyle = css('--bg-card'); x.strokeStyle = css('--text-dim'); x.beginPath(); x.arc(cx, cy, 13, 0, 7); x.fill(); x.stroke();
+    const pt = el => [cx + R * Math.cos(-el * Math.PI / 180), cy + R * Math.sin(-el * Math.PI / 180)];
+    let [tx, ty] = pt(c[2]); x.strokeStyle = css('--success'); x.lineWidth = 2; x.beginPath(); x.arc(tx, ty, 11, 0, 7); x.stroke();
+    let [qx, qy] = pt(p.el); x.fillStyle = st.ab ? css('--text-dim') : css('--accent'); x.beginPath(); x.arc(qx, qy, 7, 0, 7); x.fill();
+  }
+
+  // ── actions (global for onclick) ──
+  window.calOpen = function () { load(); document.getElementById('calModal').style.display = 'block'; render(); };
+  window.calClose = function () { stop(); st.ab = false; document.getElementById('calModal').style.display = 'none'; };
+  window.calSelect = function (i) { st.idx = i; st.ab = false; route(); render(); };
+  window.calSetLayout = function (v) { st.layout = v; st.idx = Math.min(st.idx, targets().length - 1); save(); route(); render(); };
+  window.calSignalChanged = function () { if (st.playing) { stop(); start(); } };
+  window.calVolChanged = function () { if (st.out) st.out.gain.setTargetAtTime(volGain() * st.norm * 0.5, getAudioContext().currentTime, 0.02); };
+  window.calTogglePlay = function () { st.playing ? stop() : start(); };
+  window.calToggleAB = function () { st.ab = !st.ab; if (!st.playing) start(); else route(); render(); };
+  window.calMove = function (da, de) {
+    const c = cur(), p = pos(c[0]);
+    const n = { az: wrap(p.az + da), el: Math.max(Math.ceil(st.elMin / 5) * 5, Math.min(Math.floor(st.elMax / 5) * 5, p.el + de)) };
+    if (n.az === wrap(c[1]) && n.el === c[2]) delete st.ch[c[0]]; else st.ch[c[0]] = n;
+    st.ab = false; save(); if (!st.playing) start(); else route(); render();
+  };
+  window.calReset = function () { delete st.ch[cur()[0]]; st.ab = false; save(); route(); render(); };
+  window.calResetAll = function () { if (!confirmReset()) return; st.ch = {}; st.done = {}; st.ab = false; save(); route(); render(); };
+  function confirmReset() { const b = document.querySelector('#calModal .cal-bar button:nth-of-type(3)');
+    if (b.dataset.arm === '1') { b.dataset.arm = ''; b.textContent = 'Alles zurücksetzen'; return true; }
+    b.dataset.arm = '1'; b.textContent = 'Wirklich? Nochmal klicken'; setTimeout(() => { b.dataset.arm = ''; b.textContent = 'Alles zurücksetzen'; }, 3000); return false; }
+  window.calNext = function () { st.done[cur()[0]] = true; st.ab = false; if (st.idx < targets().length - 1) st.idx++; save(); route(); render(); };
+  window.calExport = function () {
+    const ch = {};
+    TARGETS['716'].forEach(t => { const p = pos(t[0]); ch[t[0]] = { az: wrap(p.az), el: p.el, target_az: t[1], target_el: t[2], confirmed: !!st.done[t[0]] }; });
+    const data = { format: 'ash-atmos-kalibrierung', version: 1, created: new Date().toISOString(), sofa: st.sofaName || null,
+      convention: 'az: Grad gegen den Uhrzeigersinn ab vorne (links positiv), el: Grad nach oben; ITU-Ziele wie make_ir.py',
+      channels: ch };
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+    a.download = 'ash-kalibrierung.json'; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    if (typeof log === 'function') log('🎯 Kalibrierung gespeichert: ash-kalibrierung.json', 'ok');
+  };
+  window.calImportFile = function (input) {
+    const f = input.files[0]; input.value = ''; if (!f) return;
+    f.text().then(t => { const d = JSON.parse(t); st.ch = {}; st.done = {};
+      Object.entries(d.channels || {}).forEach(([n, v]) => {
+        if (v.az !== v.target_az || v.el !== v.target_el) st.ch[n] = { az: v.az, el: v.el };
+        if (v.confirmed) st.done[n] = true; });
+      save(); route(); render(); }).catch(e => alert('Datei nicht lesbar: ' + e.message));
+  };
+
+  // keys: captured before the app's own shortcuts while the dialog is open
+  window.addEventListener('keydown', e => {
+    if (document.getElementById('calModal').style.display !== 'block') return;
+    if (['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName) && e.key !== 'Escape') return;
+    const k = e.key, map = { ArrowLeft: () => calMove(5, 0), ArrowRight: () => calMove(-5, 0), ArrowUp: () => calMove(0, 5),
+      ArrowDown: () => calMove(0, -5), ' ': calTogglePlay, Enter: calNext, Escape: calClose, b: calToggleAB, B: calToggleAB, r: calReset, R: calReset };
+    if (map[k]) { e.preventDefault(); e.stopImmediatePropagation(); map[k](); }
+  }, true);
+  // re-render when a SOFA finishes loading while the dialog is open
+  setInterval(() => { if (document.getElementById('calModal').style.display === 'block' && !st.vecs && prepSofa()) render(); }, 700);
+})();
 </script>
 
 </body>
