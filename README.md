@@ -15,6 +15,7 @@ A browser-based 3D spatial audio workstation for binaural mixing, HRTF rendering
 - **VBAP** — Vector Base Amplitude Panning for multichannel output (5.1/7.1)
 - **Formations & Randomize** — Ring, Dome, Front Arc layouts with mirror-aware / split-aware positioning
 - **Session Persistence** — Auto-save/restore via localStorage
+- **Calibration for ash-atmos** — 🎯 button below *Load SOFA*: move each virtual speaker (7.1.4 / 7.1.6, ITU targets) in 5° steps until it is heard exactly at its target, A/B against the default position, export `ash-kalibrierung.json` for [Atmos-Audio-Toolset](https://github.com/ad2003/Atmos-Audio-Toolset) (`make_ir.py` uses the same nearest-direction lookup, so the IR heard here is the IR rendered into the film)
 
 ## Libraries & Dependencies
 
