@@ -11139,24 +11139,52 @@ async function loadKU100SOFA(input) {
 }
 
 // ── HRTF Lookup: find nearest IR for a given azimuth + elevation ────
+// Shared by the player and the ash-atmos calibration dialog (same logic as make_ir.py):
+// nearest measurement by unit vectors (largest dot product), so the 0/360 wrap and
+// SOFAs in 0..360 or -180..180 work alike and high elevations are weighted correctly.
+// Automatic L/R check: a source at +90 (left in SOFA convention) must be louder in the
+// left ear (channel 0); otherwise the file uses the mirrored convention and az is flipped.
+// Input az is SOFA convention: counter-clockwise from front (left = +90), el up positive.
+function _sofaPrepLookup() {
+  const E = ku100State.entries;
+  if (!E.length) return false;
+  const c = ku100State.lookup;
+  if (c && c.entries === E && c.n === E.length) return true;
+  const vecs = new Float64Array(E.length * 3);
+  for (let i = 0; i < E.length; i++) {
+    const a = E[i].az * Math.PI / 180, e = E[i].el * Math.PI / 180;
+    vecs[i * 3] = Math.cos(e) * Math.cos(a);
+    vecs[i * 3 + 1] = Math.cos(e) * Math.sin(a);
+    vecs[i * 3 + 2] = Math.sin(e);
+  }
+  ku100State.lookup = { entries: E, n: E.length, vecs, flip: false };
+  const b90 = E[_sofaNearestRaw(90, 0)].buf;
+  const energy = ch => { const d = b90.getChannelData(ch); let s = 0; for (let i = 0; i < d.length; i++) s += d[i] * d[i]; return s; };
+  ku100State.lookup.flip = b90.numberOfChannels > 1 && energy(1) > energy(0);
+  if (ku100State.lookup.flip) log('SOFA: left/right convention mirrored (source at +90° louder on the right) → azimuth flipped', 'warn');
+  return true;
+}
+function _sofaNearestRaw(az, el) {
+  const v = ku100State.lookup.vecs, n = ku100State.lookup.n;
+  const a = az * Math.PI / 180, e = el * Math.PI / 180;
+  const ux = Math.cos(e) * Math.cos(a), uy = Math.cos(e) * Math.sin(a), uz = Math.sin(e);
+  let best = 0, bv = -2;
+  for (let i = 0; i < n; i++) {
+    const d = v[i * 3] * ux + v[i * 3 + 1] * uy + v[i * 3 + 2] * uz;
+    if (d > bv) { bv = d; best = i; }
+  }
+  return best;
+}
+function sofaNearestIndex(az, el) {
+  if (!_sofaPrepLookup()) return -1;
+  return _sofaNearestRaw(ku100State.lookup.flip ? -az : az, el);
+}
+function sofaLookupFlipped() { return _sofaPrepLookup() && ku100State.lookup.flip; }
+
 function _ku100FindNearest(azDeg, elDeg) {
   if (!ku100State.entries.length) { log('⚠ KU100: entries leer!', 'warn'); return null; }
-  // SADIE convention: az anti-clockwise from front, el positive=up
-  // Our convention: az clockwise from front
-  // Convert: SADIE_az = -azDeg (mod 360)
-  const targetAz = ((-azDeg) % 360 + 360) % 360;
-  const targetEl = elDeg;
-
-  let bestIdx = 0, bestDist = Infinity;
-  for (let i = 0; i < ku100State.entries.length; i++) {
-    const e   = ku100State.entries[i];
-    const daz = targetAz - e.az;
-    const del = targetEl - e.el;
-    // Weighted: elevation matters more for naturalness
-    const d   = daz * daz + del * del * 1.5;
-    if (d < bestDist) { bestDist = d; bestIdx = i; }
-  }
-  return ku100State.entries[bestIdx].buf;
+  // Player convention: az clockwise from front (right = +90) → SOFA convention: -az
+  return ku100State.entries[sofaNearestIndex(-azDeg, elDeg)].buf;
 }
 
 // ── KU100 channel playback ────────────────────────────────────────────
@@ -13051,26 +13079,22 @@ window.addEventListener('load', () => {
   function pos(name) { const t = targets().find(x => x[0] === name);
     return st.ch[name] ? st.ch[name] : { az: t[1], el: t[2] }; }
 
-  // ── SOFA: same lookup as make_ir.py (unit vectors, largest dot product, L/R check at 90 deg) ──
+  // ── SOFA: shared lookup with the player (sofaNearestIndex = make_ir.py: unit vectors, L/R check at 90 deg) ──
   function prepSofa() {
     const E = (typeof ku100State !== 'undefined' && ku100State.loaded) ? ku100State.entries : [];
     if (!E.length) { st.vecs = null; return false; }
-    if (st.vecs && st.vecs.length === E.length && st.sofaName === ku100State.fileName) return true;
-    st.vecs = E.map(e => unit(e.az, e.el));
+    if (st.vecs === E && st.vecsN === E.length && st.sofaName === ku100State.fileName) return true;
+    st.vecs = E; st.vecsN = E.length;
     st.sofaName = ku100State.fileName || 'SOFA';
     st.elMin = Math.max(-60, Math.min(...E.map(e => e.el)));
     st.elMax = Math.min(90, Math.max(...E.map(e => e.el)));
     const energy = (b, c) => { const d = b.getChannelData(c); let s = 0; for (let i = 0; i < d.length; i++) s += d[i] * d[i]; return s; };
-    const b90 = E[nearestRaw(90, 0)].buf;
-    st.flip = energy(b90, 1) > energy(b90, 0);
+    st.flip = sofaLookupFlipped();
     const bc = E[nearest(0, 0)].buf;
     st.norm = 1 / Math.sqrt((energy(bc, 0) + energy(bc, 1)) / 2 + 1e-12);
     return true;
   }
-  function nearestRaw(az, el) { const u = unit(az, el); let best = 0, bv = -2;
-    st.vecs.forEach((v, i) => { const d = v[0] * u[0] + v[1] * u[1] + v[2] * u[2]; if (d > bv) { bv = d; best = i; } });
-    return best; }
-  function nearest(az, el) { return nearestRaw(st.flip ? -az : az, el); }
+  function nearest(az, el) { return sofaNearestIndex(az, el); }
   function sofaPoint(az, el) { const e = ku100State.entries[nearest(az, el)]; return { e, az: st.flip ? wrap(-e.az) : wrap(e.az), el: e.el }; }
 
   // ── audio ──
