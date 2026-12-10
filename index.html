@@ -11050,14 +11050,8 @@ async function loadKU100SOFAFromFile(file) {
           { az: -90, el: 0, px: -1, py: 0, pz:  0 },
           { az: 180, el: 0, px:  0, py: 0, pz:  1 },
         ];
-        function findNearest(az, el) {
-          return ku100State.entries.reduce((best, e) => {
-            const da = az - e.az, de = el - e.el;
-            return (da*da + de*de) < ((az-best.az)**2 + (el-best.el)**2) ? e : best;
-          }, ku100State.entries[0]);
-        }
         async function measureRatio(pos) {
-          const entry = findNearest(pos.az, pos.el);
+          const entry = _sofaNearest(ku100State.entries, -pos.az, pos.el);
           const offC = new OfflineAudioContext(2, LEN + entry.buf.length, SR);
           const s1 = offC.createBufferSource(); s1.buffer = noise;
           const cv = offC.createConvolver(); cv.normalize = true; cv.buffer = entry.buf;
@@ -11141,22 +11135,44 @@ async function loadKU100SOFA(input) {
 // ── HRTF Lookup: find nearest IR for a given azimuth + elevation ────
 function _ku100FindNearest(azDeg, elDeg) {
   if (!ku100State.entries.length) { log('⚠ KU100: entries leer!', 'warn'); return null; }
-  // SADIE convention: az anti-clockwise from front, el positive=up
-  // Our convention: az clockwise from front
-  // Convert: SADIE_az = -azDeg (mod 360)
-  const targetAz = ((-azDeg) % 360 + 360) % 360;
-  const targetEl = elDeg;
+  return _sofaNearest(ku100State.entries, -azDeg, elDeg).buf;
+}
 
-  let bestIdx = 0, bestDist = Infinity;
-  for (let i = 0; i < ku100State.entries.length; i++) {
-    const e   = ku100State.entries[i];
-    const daz = targetAz - e.az;
-    const del = targetEl - e.el;
-    // Weighted: elevation matters more for naturalness
-    const d   = daz * daz + del * del * 1.5;
-    if (d < bestDist) { bestDist = d; bestIdx = i; }
+function _directionVector(az, el) {
+  const a = az * Math.PI / 180, e = el * Math.PI / 180;
+  return [Math.cos(e) * Math.cos(a), Math.cos(e) * Math.sin(a), Math.sin(e)];
+}
+
+function _nearestDirection(entries, az, el) {
+  const [x, y, z] = _directionVector(az, el);
+  let best = entries[0], bestDot = -Infinity;
+  for (const entry of entries) {
+    const [ex, ey, ez] = entry.direction;
+    const dot = x * ex + y * ey + z * ez;
+    if (dot > bestDot) { best = entry; bestDot = dot; }
   }
-  return ku100State.entries[bestIdx].buf;
+  return best;
+}
+
+function _irEnergy(buffer, ear) {
+  let energy = 0;
+  for (const sample of buffer.getChannelData(ear)) energy += sample * sample;
+  return energy;
+}
+
+const _sofaAzimuthSigns = new WeakMap();
+function _sofaAzimuthSign(entries) {
+  if (!_sofaAzimuthSigns.has(entries)) {
+    for (const entry of entries) entry.direction = _directionVector(entry.az, entry.el);
+    const side = _nearestDirection(entries, 90, 0).buf;
+    _sofaAzimuthSigns.set(entries, _irEnergy(side, 1) > _irEnergy(side, 0) ? -1 : 1);
+  }
+  return _sofaAzimuthSigns.get(entries);
+}
+
+// Shared convention: positive azimuth points left.
+function _sofaNearest(entries, az, el) {
+  return _nearestDirection(entries, az * _sofaAzimuthSign(entries), el);
 }
 
 // ── KU100 channel playback ────────────────────────────────────────────
@@ -13038,11 +13054,8 @@ window.addEventListener('load', () => {
   TARGETS['716'] = TARGETS['714'].concat([['TRL',150,45],['TRR',-150,45]]);
   const KEY = 'ashCalibration_v1';
   const st = { layout: '716', idx: 0, ch: {}, done: {}, playing: false, ab: false, src: null, voice: null,
-               out: null, flip: false, vecs: null, norm: 1, elMin: -45, elMax: 60, sofaName: '' };
+               out: null, entries: null, norm: 1, elMin: -45, elMax: 60, sofaName: '' };
   const wrap = a => { a = ((a % 360) + 540) % 360 - 180; return a === -180 ? 180 : a; };
-  const unit = (az, el) => { const a = az * Math.PI / 180, e = el * Math.PI / 180;
-    return [Math.cos(e) * Math.cos(a), Math.cos(e) * Math.sin(a), Math.sin(e)]; };
-
   function load() { try { const s = JSON.parse(localStorage.getItem(KEY) || '{}');
     if (s.layout) st.layout = s.layout; st.ch = s.ch || {}; st.done = s.done || {}; } catch (_) {} }
   function save() { try { localStorage.setItem(KEY, JSON.stringify({ layout: st.layout, ch: st.ch, done: st.done })); } catch (_) {} }
@@ -13051,27 +13064,22 @@ window.addEventListener('load', () => {
   function pos(name) { const t = targets().find(x => x[0] === name);
     return st.ch[name] ? st.ch[name] : { az: t[1], el: t[2] }; }
 
-  // ── SOFA: same lookup as make_ir.py (unit vectors, largest dot product, L/R check at 90 deg) ──
   function prepSofa() {
-    const E = (typeof ku100State !== 'undefined' && ku100State.loaded) ? ku100State.entries : [];
-    if (!E.length) { st.vecs = null; return false; }
-    if (st.vecs && st.vecs.length === E.length && st.sofaName === ku100State.fileName) return true;
-    st.vecs = E.map(e => unit(e.az, e.el));
+    const entries = ku100State.loaded ? ku100State.entries : [];
+    if (!entries.length) { st.entries = null; return false; }
+    if (st.entries === entries) return true;
+    st.entries = entries;
     st.sofaName = ku100State.fileName || 'SOFA';
-    st.elMin = Math.max(-60, Math.min(...E.map(e => e.el)));
-    st.elMax = Math.min(90, Math.max(...E.map(e => e.el)));
-    const energy = (b, c) => { const d = b.getChannelData(c); let s = 0; for (let i = 0; i < d.length; i++) s += d[i] * d[i]; return s; };
-    const b90 = E[nearestRaw(90, 0)].buf;
-    st.flip = energy(b90, 1) > energy(b90, 0);
-    const bc = E[nearest(0, 0)].buf;
-    st.norm = 1 / Math.sqrt((energy(bc, 0) + energy(bc, 1)) / 2 + 1e-12);
+    st.elMin = entries.reduce((min, e) => Math.max(-60, Math.min(min, e.el)), 90);
+    st.elMax = entries.reduce((max, e) => Math.min(90, Math.max(max, e.el)), -90);
+    const center = _sofaNearest(entries, 0, 0).buf;
+    st.norm = 1 / Math.sqrt((_irEnergy(center, 0) + _irEnergy(center, 1)) / 2 + 1e-12);
     return true;
   }
-  function nearestRaw(az, el) { const u = unit(az, el); let best = 0, bv = -2;
-    st.vecs.forEach((v, i) => { const d = v[0] * u[0] + v[1] * u[1] + v[2] * u[2]; if (d > bv) { bv = d; best = i; } });
-    return best; }
-  function nearest(az, el) { return nearestRaw(st.flip ? -az : az, el); }
-  function sofaPoint(az, el) { const e = ku100State.entries[nearest(az, el)]; return { e, az: st.flip ? wrap(-e.az) : wrap(e.az), el: e.el }; }
+  function sofaPoint(az, el) {
+    const e = _sofaNearest(st.entries, az, el);
+    return { e, az: wrap(e.az * _sofaAzimuthSign(st.entries)), el: e.el };
+  }
 
   // ── audio ──
   function signalBuffer(ctx) {
@@ -13161,7 +13169,9 @@ window.addEventListener('load', () => {
     if (hasSofa) {
       const sp = sofaPoint(p.az, p.el);
       now += `  ·  SOFA-Punkt ${sp.az.toFixed(1)}° / ${sp.el.toFixed(1)}°`;
-      const dev = Math.acos(Math.max(-1, Math.min(1, unit(p.az, p.el).reduce((s, v, i) => s + v * unit(sp.az, sp.el)[i], 0)))) * 180 / Math.PI;
+      const measured = _directionVector(sp.az, sp.el);
+      const dot = _directionVector(p.az, p.el).reduce((sum, v, i) => sum + v * measured[i], 0);
+      const dev = Math.acos(Math.max(-1, Math.min(1, dot))) * 180 / Math.PI;
       if (dev > 3) hint = `Die SOFA hat hier keinen eigenen Messpunkt (${dev.toFixed(0)}° daneben) – ein höherer ASH-Export (High) misst feiner.`;
     }
     if (st.ab) hint = 'Du hörst gerade die Standardposition (B). Nochmal B drücken = deine Einstellung.';
@@ -13253,7 +13263,7 @@ window.addEventListener('load', () => {
     if (map[k]) { e.preventDefault(); e.stopImmediatePropagation(); map[k](); }
   }, true);
   // re-render when a SOFA finishes loading while the dialog is open
-  setInterval(() => { if (document.getElementById('calModal').style.display === 'block' && !st.vecs && prepSofa()) render(); }, 700);
+  setInterval(() => { if (document.getElementById('calModal').style.display === 'block' && st.entries !== ku100State.entries && prepSofa()) render(); }, 700);
 })();
 </script>
 
