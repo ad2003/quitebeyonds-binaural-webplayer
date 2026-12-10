@@ -36,6 +36,7 @@ Wichtige Stellen (Zeilen Stand 10.12. nach #16):
 ## Entscheidungen (Max)
 - Kalibrierung lebt im Player (keine eigene App); ash-atmos liest die JSON
 - Positionen aus der ASH-Kette, nicht aus der SOFA (SOFA enthält nur ein Messraster)
+- Eigene HRTF aus Fotos: wenige Ohrfotos = nur Datenbank-Auswahl (#9 misst direkt, daher #9 zuerst). Echte eigene HRTF nur per Photogrammetrie (~100 Fotos) → Mesh2HRTF → SOFA: aufwendig, Ergebnis offen; erst angehen, wenn der beste ASH-Listener in #9 unbefriedigend ist (Fertig-Kriterium dann: eigene SOFA ortet im #9-Test besser)
 - Nächstes Paket für „professionelle“ Kalibrierung: (1) passende HRTF wählen und (3) Kalibrierung blind prüfen – beides in #9. Danach Pegel pro Kanal; Kopfhörer-EQ und Head-Tracking erst später (Head-Tracking geht für fertig gerenderte Filme nicht)
 
 ## Verworfen
