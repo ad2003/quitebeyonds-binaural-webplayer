@@ -76,6 +76,7 @@ Wichtige Stellen (Zeilen Stand 10.12. nach #16):
 - B&K-Einträge in ASH (aus `hrir_metadata.csv`): MMHR 4128C (Hörgerät), OlHeaD 4128C (Hörgeräte-DB, nur 91 Richtungen), B&K-4128 (DTU, nur 64 Richtungen – stand im Preset-Namen, prüfen welcher aktiv ist), SS2 HATS 1–4 (sauber). Menschen-HRTFs: >1000 aus 13 Datensätzen (u. a. HUTUBS 96, SS2 78, SADIE 18, Listen 50).
 - **Ergebnis erste Kalibrierung mit neuem Setup (SS2 HATS 1 + DT 990 Pro/Rtings + 5128 DF):** Max hat zurückgesetzt und die **ITU-Standardpositionen klangen okay** – keine Spreizung (vorher Ohrhöhe −20°, Decke 60° = Rand der SOFA) nötig. Für ash-atmos: ohne Kalibrier-JSON bzw. neu exportieren (`sofa` = neue Datei). Noch bestätigen: A/B ITU vs. alte Werte an TFL und TRL; zweite Sitzung an anderem Tag.
 - E-APO-Preamp: Auto-Adjust (Mid-Frequency) setzte −9,9 dB → zu leise; **manuell −5 dB** (klingt gut, bei lauten Szenen auf Clipping achten; nicht erneut Auto-Adjust auslösen). E-APO-Echtzeit nutzt FL/FR ±35°, Export ±30° (für SOFA/ash-atmos egal).
+- Erster Height check – compare mit **SS2 HATS 1** (Clap, 24, ohne Roving): Seite 7/8, **Hinten 5/8** (nicht mehr umgekehrt; MMHR: 4/16), Vorne 3/8 mit **7/8 Antworten „lower“** (MMHR Lauf 2: 8/8) → vorne vermutlich Lautheits-/Reihenfolge-Hinweis statt Höhe; Roving nötig. Seite über alle Läufe 22/24.
 - Nächster Hörtest: Height check – compare **nur hinten** (nach Sols Roving + Filter): SS2 HATS 1 gegen MMHR 4128C, sonst identische Exporte. Danach mit dem Gewinner neu kalibrieren; ash-atmos auf dieselbe Korrektur/Listener umstellen.
 
 ## Testplan HRTF-Auswahl (nach Umbau #21, kurze Sitzungen, eine Frage pro Sitzung)
@@ -105,3 +106,4 @@ Fertig, wenn: Umkehr hinten mit Roving bestätigt oder widerlegt; mindestens ein
 - 2026-12-10 (spät): DT 990 Pro (in ASH evtl. falsch DT 900 gewählt) ohne ASH-Kopfhörerkorrektur bevorzugt → Kalibrierung neu/prüfen
 - 2026-12-10 (spät): Ursache dumpfe Höhen = Target „ASH Target“; neues Setup DT 990 Pro (Rtings) + 5128 DF, Listener SS2 HATS 1 zum Test gegen MMHR 4128C
 - 2026-12-10 (spät): Mit SS2 HATS 1 + neuer Korrektur passen die ITU-Standardpositionen ohne Kalibrierung
+- 2026-12-10 (spät): Height check mit SS2 HATS 1: hinten nicht mehr umgekehrt (5/8), vorne „lower“-Bias bleibt
