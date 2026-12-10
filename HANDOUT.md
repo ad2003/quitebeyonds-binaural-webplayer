@@ -54,6 +54,14 @@ Wichtige Stellen (Zeilen Stand 10.12. nach #16):
 - **Höhe kommt praktisch nicht an:** Korrelation gespielt/gehört 0,03 (Clap), 0,13 (Shaker). Max: „nicht klar oben oder unten“. Passt zur Forschung (KEMAR-Kunstkopf r ≈ 0,04, eigener HRTF r ≈ 0,57).
 - Bedienung war zu schwer: freie Ortung über 60 Versuche ermüdend, Kuppel-Höheneingabe nicht verständlich (Lauf 1 ganz ohne Höhe). → Umbau in PR #21 (siehe unten).
 
+## Height check – compare (10.12.2026, `ash.sofa` = 4128C, Shaker, 2 Läufe à 24, noch ohne Pegel-Roving)
+- Max: hört Höhenunterschiede beim Verschieben im Player klar, auch ohne Visuals. Der absolute Test war schwer, weil ohne Bezugspunkt.
+- Ergebnis (beide Läufe, je 16 pro Richtung): **Seite 15/16** (p = 0,0003, sicher), **Vorne 11/16** (p = 0,11, unklar; Lauf 2 vorne immer „lower“ = geraten), **Hinten 4/16** (p = 0,04, **Höhe umgekehrt** gehört).
+- Antwort-Bias Lauf 2: 18/24 „lower“ (p = 0,01) → bei Unsicherheit klingt der zweite Ton tiefer; evtl. Lautheit, daher Pegel-Roving ±3 dB nötig (bei Sol beauftragt).
+- Folgerung: Höheninformation ist da, aber richtungsabhängig. Seiten-Decke (TSL/TSR) zuverlässig, vordere Decke (TFL/TFR) wackelig – Kalibrierung auf 60° wirkt dort eher über Klangfarbe, hintere Decke (TRL/TRR, nur 7.1.6) arbeitet gegen Max → Kandidat für Menschen-HRTF, gezielt hinten testen.
+- Kalibrierung bleibt der richtige Weg für vorne/Seite; Suche nach anderer HRTF v. a. für hinten (und vorne) relevant.
+- Mehrere Läufe hintereinander ermüden (Ausweichmuster) → max. 1–2 kurze Läufe pro Sitzung.
+
 ## Testplan HRTF-Auswahl (nach Umbau #21, kurze Sitzungen, eine Frage pro Sitzung)
 1. **Kopfhörer-Korrektur:** `ash.sofa` (4128C) im Height check, einmal mit der jetzigen ASH-Einstellung „Headphone Compensation“, einmal mit „None“ (sonst nichts ändern). Optional zusätzlich Equalizer-APO-Korrektur an/aus. Klärt, ob die Korrektur die Höhenhinweise (4–16 kHz) verwischt.
 2. **Menschen-HRTFs:** In ASH Listener-Typ „Human Listener“, 4–6 verschiedene Listener mit sonst identischen Einstellungen exportieren; jeden einmal durch den Height check (~1,5 min), auf 2 Tage verteilt. Studie: für > 95 % der Personen gibt es in einer kleinen repräsentativen Auswahl mindestens einen gut passenden HRTF.
@@ -64,16 +72,17 @@ Wichtige Stellen (Zeilen Stand 10.12. nach #16):
 
 ## Offene Punkte
 - PR #18 (Greifpunkt) und PR #20 (#19: Studio-Export, englische UI, Snap/Raum-Fixes): reviewt, bereit zum Mergen (Max hat noch nicht freigegeben)
-- PR #21 (#9 Ortungstest) – Umbau durch Sol läuft: Kuppel raus; Antwort = Richtung per Klick auf Kreis + Höhe in 5 Stufen (Tasten 1–5: deutlich oben … deutlich unten); neuer Modus „Height check“ (24 Versuche, ↑/→/↓, % richtig gegen 33 % Zufall, Binomialtest); Höhe als Kategorie auswerten (Trefferquote, Spearman), Grad nur als Näherung; Pause alle 20 Versuche; Übungsversuche mit Rückmeldung; Signal Shaker/Clap in Schleife. Danach Review + Testdatei für Max, dann mergen.
+- PR #21 (#9 Ortungstest) – Stand e72f0c5: Height check compare/absolute, Richtungskreis + 5 Höhenstufen, Pausen, Referenz (R). Bei Sol offen: **Pegel-Roving ±3 dB** je Stimulus (Gain im JSON) und **Azimut-Filter** im Compare-Modus (All/Front/Side/Rear, 16 Versuche bei einer Gruppe). Ältere Beschreibung des Umbaus: Kuppel raus; Antwort = Richtung per Klick auf Kreis + Höhe in 5 Stufen (Tasten 1–5: deutlich oben … deutlich unten); neuer Modus „Height check“ (24 Versuche, ↑/→/↓, % richtig gegen 33 % Zufall, Binomialtest); Höhe als Kategorie auswerten (Trefferquote, Spearman), Grad nur als Näherung; Pause alle 20 Versuche; Übungsversuche mit Rückmeldung; Signal Shaker/Clap in Schleife. Danach Review + Testdatei für Max, dann mergen.
 - #6 offline ohne Google Fonts/CDNs · #4 bewegte Quellen interpolieren · #7 große SOFA schneller laden · #8 Module + Build zu einer Datei
 - Später: Pegel pro Kanal in der Kalibrierung (JSON + ash-atmos)
 
 ## Nächste Aufgabe
-PR #21-Umbau reviewen, Testdatei an Max; dann Testplan Schritt 1 (Kopfhörer-Korrektur). #18 und #20 mergen, sobald Max freigibt.
-Fertig, wenn (#21): Antwort-Eingabe ohne Erklärung verständlich; Height check ≈ 1,5 min mit einer Taste pro Versuch; Ergebnis zeigt % richtig gegen Zufall.
+Sol: Pegel-Roving + Azimut-Filter in PR #21 → Review + Testdatei. Dann Max: Height check – compare **nur hinten** (16 Versuche) mit `ash.sofa`, um die Umkehr zu bestätigen; danach dasselbe mit 2–3 Menschen-HRTFs aus ASH („Human Listener“, Datensätze noch erfragen). #18, #20, #21 mergen, sobald Max freigibt.
+Fertig, wenn: Umkehr hinten mit Roving bestätigt oder widerlegt; mindestens ein Menschen-HRTF hinten gegen 4128C getestet.
 
 ## Historie
 - vor 12/2026: Player gebaut, Live-Demo
 - 2026-12-09: Kalibrier-Modus für ash-atmos (PR #1), Issues #2–#8
 - 2026-12-10: HANDOUT angelegt; #3 + #2 (PR #11), Testklänge (PR #13, #15), 7.1.6 + Kalibrier-Sync (PR #16); Issues #17, #19; #9 um Kalibrier-Prüfung erweitert
 - 2026-12-10 (später): PRs #18, #20, #21 (Ortungstest); drei Testläufe, Höhe kommt mit Kunstköpfen nicht an; Testplan HRTF-Auswahl
+- 2026-12-10 (abends): Height check compare, 2 Läufe: Seite sicher, vorne unklar, hinten Höhe umgekehrt; Roving + Azimut-Filter bei Sol
