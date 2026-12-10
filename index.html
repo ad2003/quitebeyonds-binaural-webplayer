@@ -872,6 +872,10 @@
     transition: all 0.15s;
     text-align: center;
   }
+  #studioAshControls { margin-top: 8px; color: var(--text-dim); font-size: .72rem; }
+  #studioAshControls .channel-config { margin-top: 4px; }
+  #studioAshStatus:not(:empty) { margin-top: 4px; }
+  #selCaptureCalibration { margin-top: 6px; }
   .ch-btn.active { border-color: var(--accent); color: var(--accent); background: rgba(0,229,255,0.07); }
 
   .sofa-positions-info {
@@ -1062,7 +1066,17 @@
         <button class="ch-btn active" id="ch-stereo" onclick="setSpeakerLayout('stereo')">2.0 Stereo</button>
         <button class="ch-btn" id="ch-51" onclick="setSpeakerLayout('5.1')">5.1</button>
         <button class="ch-btn" id="ch-71" onclick="setSpeakerLayout('7.1')">7.1</button>
-        <button class="ch-btn" id="ch-714" onclick="setSpeakerLayout('7.1.4')">7.1.4 Atmos</button>
+        <button class="ch-btn" id="ch-714" onclick="setSpeakerLayout('7.1.4')">7.1.4</button>
+        <button class="ch-btn" id="ch-716" onclick="setSpeakerLayout('7.1.6')">7.1.6</button>
+      </div>
+      <div id="studioAshControls" hidden>
+        <div class="channel-config">
+          <button type="button" class="ch-btn" onclick="applyStudioCalibration()">Kalibrierung anwenden</button>
+          <button type="button" class="ch-btn" onclick="document.getElementById('studioAshImport').click()">Kalibrierung importieren…</button>
+          <button type="button" class="ch-btn" onclick="captureStudioCalibration()">Alle in Kalibrierung übernehmen</button>
+        </div>
+        <input type="file" id="studioAshImport" accept=".json,application/json" hidden onchange="importStudioCalibration(this)">
+        <div id="studioAshStatus" role="status"></div>
       </div>
     </div>
 
@@ -1402,6 +1416,8 @@
           onclick="toggleMirrorChannel(selectedObject?.userData?.channel)"
           title="Mirror mode — moves the opposite speaker symmetrically">⇄</button>
       </div>
+      <button type="button" class="ch-btn" id="selCaptureCalibration" hidden
+        onclick="captureStudioCalibration(selectedObject.userData.channel)">In Kalibrierung übernehmen</button>
       <div class="sel-inputs" id="selInputs">
         <div class="sel-input-row">
           <label>X</label>
@@ -2175,6 +2191,7 @@ const MIRROR_PAIRS = {
   'LB':'RB', 'RB':'LB',
   'LFH':'RFH', 'RFH':'LFH',
   'LTF':'RTF', 'RTF':'LTF',
+  'LTM':'RTM', 'RTM':'LTM',
   'LTR':'RTR', 'RTR':'LTR',
 };
 const _mirrorChannels = new Set(); // channels with mirror active
@@ -2256,8 +2273,162 @@ const SPEAKER_LAYOUTS = {
   'stereo':  ['L','R'],
   '5.1':     ['L','R','C','LFE','LS','RS'],
   '7.1':     ['L','R','C','LFE','LS','RS','LB','RB'],
-  '7.1.4':   ['L','R','C','LFE','LS','RS','LB','RB','LTF','RTF','LTR','RTR']
+  '7.1.4':   ['L','R','C','LFE','LS','RS','LB','RB','LTF','RTF','LTR','RTR'],
+  '7.1.6':   ['L','R','C','LFE','LS','RS','LB','RB','LTF','RTF','LTM','RTM','LTR','RTR']
 };
+
+// Targets = make_ir.py ITU (az counter-clockwise from front = left positive, el up)
+const ASH_CALIBRATION_TARGETS = {
+  '714': [['FL',30,0],['FR',-30,0],['FC',0,0],['SL',110,0],['SR',-110,0],['RL',150,0],['RR',-150,0],
+          ['TFL',70,45],['TFR',-70,45],['TSL',110,45],['TSR',-110,45]],
+};
+ASH_CALIBRATION_TARGETS['716'] = ASH_CALIBRATION_TARGETS['714'].concat([['TRL',150,45],['TRR',-150,45]]);
+const ASH_CALIBRATION_KEY = 'ashCalibration_v1';
+const ASH_STUDIO_CHANNELS = {
+  '714': { FL:'L', FR:'R', FC:'C', SL:'LS', SR:'RS', RL:'LB', RR:'RB',
+    TFL:'LTF', TFR:'RTF', TSL:'LTR', TSR:'RTR' },
+  '716': { FL:'L', FR:'R', FC:'C', SL:'LS', SR:'RS', RL:'LB', RR:'RB',
+    TFL:'LTF', TFR:'RTF', TSL:'LTM', TSR:'RTM', TRL:'LTR', TRR:'RTR' },
+};
+
+function ashCalibrationChannels(layout) {
+  const map = ASH_STUDIO_CHANNELS[layout];
+  return map ? ASH_CALIBRATION_TARGETS[layout].map(([id, az, el]) => ({ id, ch: map[id], az, el })) : [];
+}
+
+function studioCalibrationChannels() {
+  return currentMode === 'studio' ? ashCalibrationChannels(currentLayout.replaceAll('.', '')) : [];
+}
+
+function convertAshAzimuth(az) {
+  return ((-az % 360 + 540) % 360) - 180;
+}
+
+function readAshCalibration() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(ASH_CALIBRATION_KEY) || '{}');
+    return { layout: stored.layout === '714' ? '714' : '716', ch: stored.ch || {}, done: stored.done || {} };
+  } catch (_) { return { layout: '716', ch: {}, done: {} }; }
+}
+
+function writeAshCalibration(calibration) {
+  try {
+    localStorage.setItem(ASH_CALIBRATION_KEY, JSON.stringify(calibration));
+    return true;
+  } catch (_) { return false; }
+}
+
+async function readAshCalibrationFile(file) {
+  const data = JSON.parse(await file.text());
+  if (!data?.channels || typeof data.channels !== 'object') throw new Error('Keine Kalibrierungskanäle gefunden.');
+  const ch = {}, done = {};
+  for (const [id] of ASH_CALIBRATION_TARGETS['716']) {
+    if (!Object.hasOwn(data.channels, id)) continue;
+    const entry = data.channels[id];
+    if (!entry || !Number.isFinite(entry.az) || !Number.isFinite(entry.el) || Math.abs(entry.el) > 90)
+      throw new Error(`Ungültiger Winkel für ${id}.`);
+    ch[id] = { az: entry.az, el: entry.el };
+    if (entry.confirmed) done[id] = true;
+  }
+  if (!Object.keys(ch).length) throw new Error('Keine passenden Kalibrierungskanäle gefunden.');
+  return { ch, done };
+}
+
+function syncStudioAshControls() {
+  const channels = studioCalibrationChannels();
+  document.getElementById('studioAshControls').hidden = !channels.length;
+  document.getElementById('selCaptureCalibration').hidden = !channels.some(
+    ({ch}) => ch === selectedObject?.userData?.channel && speakerObjects[ch] === selectedObject);
+}
+
+function placeStudioCalibration(offsets) {
+  const channels = studioCalibrationChannels();
+  if (!channels.length) return;
+  const ear = _getEarPosition();
+  const head = listenerHeadQuaternion();
+  for (const target of channels) {
+    const obj = speakerObjects[target.ch];
+    if (!obj) continue;
+    const distance = obj.position.distanceTo(ear);
+    const { az, el } = offsets[target.id] || target;
+    const a = convertAshAzimuth(az) * Math.PI / 180;
+    const e = el * Math.PI / 180;
+    obj.position.copy(ear).addScaledVector(headFrameDirection(a, e, head), distance);
+    obj.lookAt(ear);
+    updateSpeakerLine(target.ch);
+    _pushHistory(target.ch);
+    if (audioState.playingChannels.has(target.ch)) {
+      if (audioState.channelNodes.get(target.ch)?.isKU100mode) _xfadeToKU100(target.ch);
+      else updatePlayingPannerPosition(target.ch);
+    }
+  }
+  if (!audioState.hrtfEnabled && audioState.playingChannels.size) updateVBAPGains();
+  updateSpeakerList();
+  if (selectedObject) {
+    updateSelectionInfo(selectedObject);
+    if (gizmo?.visible) gizmo.position.copy(selectedObject.position);
+    _setActiveIndicator(selectedObject);
+  }
+}
+
+function headFrameDirection(azimuth, elevation, head) {
+  return new THREE.Vector3(
+    Math.sin(azimuth) * Math.cos(elevation),
+    Math.sin(elevation),
+    -Math.cos(azimuth) * Math.cos(elevation)
+  ).applyQuaternion(head);
+}
+
+function resetStudioSpeakerPosition(ch, obj) {
+  const position = new THREE.Vector3(...defaultSpeakerPos(ch, room.w, room.d, room.h));
+  const target = currentMode === 'studio' && ch !== 'LFE' &&
+    ASH_STUDIO_CHANNELS[currentLayout.replaceAll('.', '')] && ITU_POSITIONS[currentLayout][ch];
+  const ear = _getEarPosition();
+  if (target) {
+    const radius = position.distanceTo(ear);
+    const azimuth = target.az * Math.PI / 180;
+    const elevation = target.el * Math.PI / 180;
+    position.copy(ear).addScaledVector(headFrameDirection(azimuth, elevation, listenerHeadQuaternion()), radius);
+  }
+  obj.position.copy(position);
+  if (listenerObject) obj.lookAt(target ? ear : listenerObject.position.clone().add(new THREE.Vector3(0, DUMMY_EAR_Y, 0)));
+}
+
+function applyStudioCalibration() {
+  placeStudioCalibration(readAshCalibration().ch);
+  document.getElementById('studioAshStatus').textContent = 'Kalibrierpositionen angewendet.';
+}
+
+async function importStudioCalibration(input) {
+  const file = input.files[0]; input.value = ''; if (!file) return;
+  const status = document.getElementById('studioAshStatus');
+  const layout = currentLayout;
+  try {
+    const calibration = await readAshCalibrationFile(file);
+    if (layout !== currentLayout || !studioCalibrationChannels().length) return;
+    if (!writeAshCalibration({ ...calibration, layout: layout.replaceAll('.', '') }))
+      throw new Error('Kalibrierung konnte nicht gespeichert werden.');
+    window.dispatchEvent(new Event('ash-calibration-changed'));
+    placeStudioCalibration(calibration.ch);
+    status.textContent = 'Kalibrierung importiert und angewendet.';
+  } catch (err) { status.textContent = err.message; }
+}
+
+function captureStudioCalibration(channel) {
+  const mappings = studioCalibrationChannels().filter(({ ch }) => speakerObjects[ch] && (!channel || ch === channel));
+  if (!mappings.length) return;
+  const calibration = readAshCalibration();
+  calibration.layout = currentLayout.replaceAll('.', '');
+  for (const target of mappings) {
+    const { az, el } = getSpeakerAnglesInHeadFrame(target.ch);
+    calibration.ch[target.id] = { az: convertAshAzimuth(Math.round(az / 5) * 5), el: Math.round(el / 5) * 5 };
+  }
+  const saved = writeAshCalibration(calibration);
+  if (saved) window.dispatchEvent(new Event('ash-calibration-changed'));
+  const message = saved ? 'Positionen in Kalibrierung übernommen.' : 'Kalibrierung konnte nicht gespeichert werden.';
+  document.getElementById('studioAshStatus').textContent = message;
+  log(message, saved ? 'ok' : 'warn');
+}
 
 let currentLayout = 'stereo';
 let speakers = {};
@@ -2300,7 +2471,7 @@ const SPEAKER_COLORS = {
   LFE:'#ff6b35',
   LS:'#a855f7', RS:'#a855f7',
   LB:'#6366f1', RB:'#6366f1',
-  LTF:'#10b981', RTF:'#10b981', LTR:'#059669', RTR:'#059669'
+  LTF:'#10b981', RTF:'#10b981', LTM:'#0d9488', RTM:'#0d9488', LTR:'#059669', RTR:'#059669'
 };
 
 const SPEAKER_NAMES = {
@@ -2308,6 +2479,7 @@ const SPEAKER_NAMES = {
   LS:'Left Surround',RS:'Right Surround',
   LB:'Left Back',RB:'Right Back',
   LTF:'Left Top Front',RTF:'Right Top Front',
+  LTM:'Left Top Middle',RTM:'Right Top Middle',
   LTR:'Left Top Rear',RTR:'Right Top Rear'
 };
 
@@ -2325,6 +2497,8 @@ function defaultSpeakerPos(ch, w, d, h) {
     RB:  [ hw*0.7,  1.3,  hd*0.7],
     LTF: [-hw*0.55, h*0.85, -hd*0.6],
     RTF: [ hw*0.55, h*0.85, -hd*0.6],
+    LTM: [-hw*0.55, h*0.85,  0],
+    RTM: [ hw*0.55, h*0.85,  0],
     LTR: [-hw*0.55, h*0.85,  hd*0.5],
     RTR: [ hw*0.55, h*0.85,  hd*0.5],
   };
@@ -2723,16 +2897,20 @@ function removeSpeaker(ch) {
 }
 
 function setSpeakerLayout(layout) {
+  if (layout !== currentLayout && (layout === '7.1.6' || currentLayout === '7.1.6')) stopAllAudio();
   selectedChannels.clear();
+  if (selectedObject?.userData?.channel) selectObject(null);
   // Remove old speakers
   Object.keys(speakerObjects).forEach(ch => removeSpeaker(ch));
 
   currentLayout = layout;
   document.querySelectorAll('.ch-btn').forEach(b => b.classList.remove('active'));
-  document.getElementById('ch-' + layout.replace('.',''))?.classList.add('active');
+  document.getElementById('ch-' + layout.replaceAll('.', ''))?.classList.add('active');
 
   const channels = SPEAKER_LAYOUTS[layout] || [];
   channels.forEach(ch => buildSpeaker(ch));
+  syncStudioAshControls();
+  if (studioCalibrationChannels().length) placeStudioCalibration({});
 
   updateSpeakerList();
   updateRoomDimensions();
@@ -2760,6 +2938,7 @@ function updateRoom() {
     ordered.forEach(ch => buildSpeaker(ch));
   }
   buildListener();
+  if (studioCalibrationChannels().length) placeStudioCalibration({});
   updateSpeakerList();
 }
 
@@ -2922,7 +3101,7 @@ function _loadFallbackSpaces() {
 }
 
 // ITU-R BS.2051-3 Standard-Positionen pro Layout (Azimuth in Grad, Elevation)
-// Azimuth: positiv=links, negativ=rechts (3D Designer Konvention)
+// Player azimuth is clockwise from the front (positive to the right).
 const ITU_POSITIONS = {
   '2.0': {
     L: { az: -30, el: 0 }, R: { az: 30, el: 0 }
@@ -2936,14 +3115,14 @@ const ITU_POSITIONS = {
     LFE: { az: -30, el: -15 }, LS: { az: -110, el: 0 }, RS: { az: 110, el: 0 },
     LB: { az: -135, el: 0 }, RB: { az: 135, el: 0 }
   },
-  '7.1.4': {
-    L: { az: -30, el: 0 }, R: { az: 30, el: 0 }, C: { az: 0, el: 0 },
-    LFE: { az: -30, el: -15 }, LS: { az: -110, el: 0 }, RS: { az: 110, el: 0 },
-    LB: { az: -135, el: 0 }, RB: { az: 135, el: 0 },
-    LTF: { az: -45, el: 45 }, RTF: { az: 45, el: 45 },
-    LTR: { az: -135, el: 45 }, RTR: { az: 135, el: 45 }
-  }
 };
+for (const layout of ['7.1.4', '7.1.6']) {
+  ITU_POSITIONS[layout] = {
+    ...Object.fromEntries(ashCalibrationChannels(layout.replaceAll('.', '')).map(
+      ({ ch, az, el }) => [ch, { az: convertAshAzimuth(az), el }])),
+    LFE: ITU_POSITIONS['7.1'].LFE,
+  };
+}
 
 // ─── CUSTOM ENVIRONMENT DROPDOWN ──────────────────────────────────────────
 // Wird dynamisch befüllt nach fetchAshSpaces()
@@ -3136,6 +3315,7 @@ function onAcousticSpaceChanged() {
     if (audioState.playingChannels.has(ch)) updatePlayingPannerPosition(ch);
   });
 
+  if (studioCalibrationChannels().length) placeStudioCalibration({});
   updateSpeakerList();
   animateCameraTo(0, room.h * 1.5, room.d * 1.8);
 
@@ -4174,6 +4354,7 @@ function selectObject(obj) {
   if (obj.userData.type === 'speaker' && obj.userData.channel) _syncExtractButtons(obj.userData.channel);
   // Update filename display + SOFA badge
   _selUpdateFileDisplay(obj.userData.channel || null);
+  syncStudioAshControls();
   // Update reassign dropdown (only for speakers; hide for listener)
   if (obj.userData.type === 'speaker' && obj.userData.channel) {
     _updateReassignDropdown(obj.userData.channel);
@@ -5119,6 +5300,7 @@ function snapSpeakersToSOFA() {
     LS:  [-110, 0],  RS:  [110,  0],
     LB:  [-135, 0],  RB:  [135,  0],
     LTF: [-45,  45], RTF: [45,   45],
+    LTM: [-90, 45], RTM: [90, 45],
     LTR: [-135, 45], RTR: [135,  45],
   };
 
@@ -5195,6 +5377,7 @@ const SMPTE_CHANNEL_MAP = {
   '5.1':    { L:0, R:1, C:2, LFE:3, LB:4, RB:5 },
   '7.1':    { L:0, R:1, C:2, LFE:3, LB:4, RB:5, LS:6, RS:7 },
   '7.1.4':  { L:0, R:1, C:2, LFE:3, LB:4, RB:5, LS:6, RS:7, LTF:8, RTF:9, LTR:10, RTR:11 },
+  '7.1.6':  { L:0, R:1, C:2, LFE:3, LB:4, RB:5, LS:6, RS:7, LTF:8, RTF:9, LTM:10, RTM:11, LTR:12, RTR:13 },
 };
 
 // ═══════════════════════════════════════════════════════════════════
@@ -5246,8 +5429,23 @@ function getLayoutAzimuths() {
     '7.1':    { L:-30, R:30, C:0, LB:-135, RB:135, LS:-110, RS:110 },
     '7.1.4':  { L:-30, R:30, C:0, LB:-135, RB:135, LS:-110, RS:110,
                 LTF:-30, RTF:30, LTR:-135, RTR:135 },
+    '7.1.6':  { L:-30, R:30, C:0, LB:-135, RB:135, LS:-110, RS:110,
+                LTF:-45, RTF:45, LTM:-90, RTM:90, LTR:-135, RTR:135 },
   };
   return STANDARD_AZ[currentLayout] || STANDARD_AZ['7.1'];
+}
+
+function studioVbapOutputCount(ctx, channels) {
+  const hasHeightOutputs = currentLayout === '7.1.6' && ctx.destination.maxChannelCount >= 14;
+  return Math.min(channels, hasHeightOutputs ? 14 : 8);
+}
+
+function studioVbapGains(ch, azimuths, merger) {
+  if (currentLayout !== '7.1.6' || !merger) return vbap2D(getVirtualSourceAz(ch), azimuths);
+  const channels = SMPTE_CHANNEL_MAP['7.1.6'];
+  if (channels[ch] >= 8 && channels[ch] < merger.numberOfInputs) return { [ch]: 1 };
+  const bed = Object.fromEntries(Object.entries(azimuths).filter(([name]) => channels[name] < 8));
+  return vbap2D(getVirtualSourceAz(ch), bed);
 }
 
 function getVirtualSourceAz(ch) {
@@ -5470,11 +5668,7 @@ function _ku100UpdateChannelIfActive(ch) {
 function resetSpeakerPos(ch) {
   const obj = speakerObjects[ch];
   if (!obj) return;
-  const pos = defaultSpeakerPos(ch, room.w, room.d, room.h);
-  obj.position.set(pos[0], pos[1], pos[2]);
-  if (listenerObject) {
-    obj.lookAt(listenerObject.position.clone().add(new THREE.Vector3(0, DUMMY_EAR_Y, 0)));
-  }
+  resetStudioSpeakerPosition(ch, obj);
   updateSpeakerLine(ch);
   updateSpeakerList();
   _ku100UpdateChannelIfActive(ch);
@@ -5559,9 +5753,7 @@ function resetAllSpeakers() {
   channels.forEach(ch => {
     const obj = speakerObjects[ch];
     if (!obj) return;
-    const pos = defaultSpeakerPos(ch, room.w, room.d, room.h);
-    obj.position.set(pos[0], pos[1], pos[2]);
-    if (listenerObject) obj.lookAt(listenerObject.position.clone().add(new THREE.Vector3(0, DUMMY_EAR_Y, 0)));
+    resetStudioSpeakerPosition(ch, obj);
     updateSpeakerLine(ch);
     _pushHistory(ch);
   });
@@ -5910,7 +6102,7 @@ function updateVBAPGains(movedCh) {
 
   audioState.playingChannels.forEach(ch => {
     if (ch === 'LFE') return;
-    const gains = vbap2D(getVirtualSourceAz(ch), azMap);
+    const gains = studioVbapGains(ch, azMap, merger2);
     const vgains = audioState.vbapGains[ch];
     if (!vgains) return;
 
@@ -5958,6 +6150,15 @@ function _getListenerYaw() {
   return listenerObject ? (listenerObject.rotation.y - Math.PI) : 0;
 }
 
+function listenerHeadQuaternion() {
+  if (fpState.active && camera) return camera.quaternion.clone();
+  if (!listenerObject) return new THREE.Quaternion();
+  const yaw = listenerObject.rotation.y - Math.PI;
+  const pitch = listenerObject.rotation.x + fpState.pitch;
+  return new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw)
+    .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), pitch));
+}
+
 function getSpeakerAnglesInHeadFrame(ch) {
   // Returns az/el/dist in the listener's HEAD frame.
   // Method: rotate world-space ear→speaker vector by INVERSE head quaternion.
@@ -5971,24 +6172,7 @@ function getSpeakerAnglesInHeadFrame(ch) {
   const dist = d.length();
   if (dist < 0.001) return { az: 0, el: 0, dist: 0.001 };
 
-  // Get inverse head quaternion
-  let invQ;
-  if (fpState.active && camera) {
-    // FP mode: use camera quaternion (full yaw+pitch combined)
-    invQ = camera.quaternion.clone().invert();
-  } else if (listenerObject) {
-    // Normal mode: yaw = rotation.y - PI (remove visual +PI offset)
-    // Body pitch = rotation.x (sleep mode body tilt)
-    // Head pitch = fpState.pitch (head nod, persists after FP exit; 0 if never entered FP)
-    const qYaw   = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0,1,0), listenerObject.rotation.y - Math.PI);
-    const qPitch = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1,0,0), listenerObject.rotation.x + fpState.pitch);
-    invQ = qYaw.multiply(qPitch).invert();
-  } else {
-    invQ = new THREE.Quaternion(); // identity
-  }
-
-  // Rotate direction into head frame
-  const dHead = d.clone().applyQuaternion(invQ);
+  const dHead = d.applyQuaternion(listenerHeadQuaternion().invert());
 
   // Compute az/el from head-frame vector
   // az: angle around Y axis (left/right), 0=front, +90=right, -90=left
@@ -6009,25 +6193,11 @@ function _syncWebAudioListener() {
     ctx.listener.positionZ.value = ear.z;
   }
   if (ctx.listener.forwardX) {
-    if (fpState.active && camera) {
-      // FP: orientation from camera quaternion
-      const fwd = new THREE.Vector3(0,0,-1).applyQuaternion(camera.quaternion);
-      const up  = new THREE.Vector3(0,1, 0).applyQuaternion(camera.quaternion);
-      ctx.listener.forwardX.value = fwd.x; ctx.listener.forwardY.value = fwd.y; ctx.listener.forwardZ.value = fwd.z;
-      ctx.listener.upX.value = up.x;       ctx.listener.upY.value = up.y;       ctx.listener.upZ.value = up.z;
-    } else if (listenerObject) {
-      // Non-FP: yaw from rotation.y, body pitch (sleep) from rotation.x, head nod from fpState.pitch
-      const qY = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0,1,0), listenerObject.rotation.y - Math.PI);
-      const qP = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1,0,0), listenerObject.rotation.x + fpState.pitch);
-      const q  = qY.multiply(qP);
-      const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(q);
-      const up  = new THREE.Vector3(0, 1,  0).applyQuaternion(q);
-      ctx.listener.forwardX.value = fwd.x; ctx.listener.forwardY.value = fwd.y; ctx.listener.forwardZ.value = fwd.z;
-      ctx.listener.upX.value = up.x; ctx.listener.upY.value = up.y; ctx.listener.upZ.value = up.z;
-    } else {
-      ctx.listener.forwardX.value = 0; ctx.listener.forwardY.value = 0; ctx.listener.forwardZ.value = -1;
-      ctx.listener.upX.value = 0; ctx.listener.upY.value = 1; ctx.listener.upZ.value = 0;
-    }
+    const orientation = listenerHeadQuaternion();
+    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(orientation);
+    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(orientation);
+    ctx.listener.forwardX.value = fwd.x; ctx.listener.forwardY.value = fwd.y; ctx.listener.forwardZ.value = fwd.z;
+    ctx.listener.upX.value = up.x; ctx.listener.upY.value = up.y; ctx.listener.upZ.value = up.z;
   }
 }
 
@@ -8033,7 +8203,7 @@ function playAllChannelFiles(startOffset, _boxOnly) {
       ctx.destination.channelInterpretation = 'discrete';
     } catch(e) { log('Multichannel: ' + e.message, 'warn'); }
 
-    merger = ctx.createChannelMerger(Math.min(nCh, 8));
+    merger = ctx.createChannelMerger(studioVbapOutputCount(ctx, nCh));
     merger.channelInterpretation = 'discrete';
     audioState._vbapMerger = merger; // store for live updates
     merger.connect(ctx.destination);
@@ -8088,7 +8258,7 @@ function playAllChannelFiles(startOffset, _boxOnly) {
 
     if (useVBAP && merger && ch !== 'LFE') {
       // VBAP: route signal to 1-2 output channels with computed gains
-      const vbapResult = vbap2D(getVirtualSourceAz(ch), azMap);
+      const vbapResult = studioVbapGains(ch, azMap, audioState._vbapMerger);
       // Distance-based gain: louder when closer to listener
       const { dist: spkDist } = getSpeakerAngles(ch);
       const refDist = 2.0;
@@ -8281,12 +8451,12 @@ function _startOneChannel(ch, buf, offset) {
         ctx.destination.channelCountMode = 'explicit';
         ctx.destination.channelInterpretation = 'discrete';
       } catch(_) {}
-      const mg = ctx.createChannelMerger(Math.min(nCh, 8));
+      const mg = ctx.createChannelMerger(studioVbapOutputCount(ctx, nCh));
       mg.channelInterpretation = 'discrete';
       audioState._vbapMerger = mg;
       mg.connect(ctx.destination);
     }
-    const vbapResult = vbap2D(getVirtualSourceAz(ch), azMap);
+    const vbapResult = studioVbapGains(ch, azMap, audioState._vbapMerger);
     if (!audioState.vbapGains) audioState.vbapGains = {};
     if (!audioState.vbapGains[ch]) audioState.vbapGains[ch] = {};
     Object.entries(vbapResult).forEach(([tCh, gain]) => {
@@ -8852,6 +9022,7 @@ async function loadMyNoise() {
     '5.1':    { '0b':'L','1b':'R','2b':'C','3b':'LB','4b':'RB' },
     '7.1':    { '0b':'L','1b':'R','2b':'C','3b':'LS','4b':'RS','5b':'LB','6b':'RB' },
     '7.1.4':  { '0b':'L','1b':'R','2b':'C','3b':'LS','4b':'RS','5b':'LB','6b':'RB','7b':'LTF','8b':'RTF' },
+    '7.1.6':  { '0b':'L','1b':'R','2b':'C','3b':'LS','4b':'RS','5b':'LB','6b':'RB','7b':'LTF','8b':'RTF' },
   };
   const chMap2 = LAYOUT_MAP[currentLayout] || LAYOUT_MAP['7.1'];
   // ALL 10 files: ch=null means extra → loaded into alt pool for richer shuffle
@@ -9277,8 +9448,9 @@ async function _loadMyNoiseFromFiles(files) {
     '5.1':    { '0b':'L','1b':'R','2b':'C','3b':'LB','4b':'RB' },
     '7.1':    { '0b':'L','1b':'R','2b':'C','3b':'LS','4b':'RS','5b':'LB','6b':'RB' },
     '7.1.4':  { '0b':'L','1b':'R','2b':'C','3b':'LS','4b':'RS','5b':'LB','6b':'RB','7b':'LTF','8b':'RTF' },
+    '7.1.6':  { '0b':'L','1b':'R','2b':'C','3b':'LS','4b':'RS','5b':'LB','6b':'RB','7b':'LTF','8b':'RTF' },
   };
-  const layout = document.getElementById('layoutSelect')?.value || '7.1';
+  const layout = currentLayout === '7.1.6' ? currentLayout : document.getElementById('layoutSelect')?.value || '7.1';
   const chMap  = LAYOUT_MAP[layout] || LAYOUT_MAP['7.1'];
   const chList = Object.values(chMap);
 
@@ -9424,12 +9596,12 @@ function _playTestSignal(ch) {
         ctx.destination.channelCountMode = 'explicit';
         ctx.destination.channelInterpretation = 'discrete';
       } catch(_) {}
-      const m2 = ctx.createChannelMerger(Math.min(nCh, 8));
+      const m2 = ctx.createChannelMerger(studioVbapOutputCount(ctx, nCh));
       m2.channelInterpretation = 'discrete';
       audioState._vbapMerger = m2;
       m2.connect(ctx.destination);
     }
-    const vbapResult = vbap2D(getVirtualSourceAz(ch), azMap);
+    const vbapResult = studioVbapGains(ch, azMap, audioState._vbapMerger);
     const gains = {};
     Object.entries(vbapResult).forEach(([tCh, gain]) => {
       const idx = chMap[tCh];
@@ -12895,6 +13067,7 @@ const StateStore = (() => {
       timestamp:     new Date().toISOString(),
       room:          { w: room.w, d: room.d, h: room.h },
       layout:        currentLayout,
+      ...(studioCalibrationChannels().length ? { studioGeometry: 'ash-atmos' } : {}),
       mode:          currentMode,
       soundscapeSources: currentMode === 'soundscape'
         ? soundscapeSources.map(s => ({ id: s.id, label: s.label, groupId: s.groupId || null, groupColor: s.groupColor || null }))
@@ -12936,6 +13109,29 @@ const StateStore = (() => {
     }
     if (snapshot.hrtfEnabled !== undefined) audioState.hrtfEnabled = snapshot.hrtfEnabled;
     if (snapshot.dayMode     !== undefined) _newState.dayMode      = snapshot.dayMode;
+
+    if (snapshot.mode !== 'soundscape' && SPEAKER_LAYOUTS[snapshot.layout] && scene) {
+      if (currentMode === 'soundscape') {
+        currentLayout = snapshot.layout;
+        enterStudioMode(true);
+      } else if (currentLayout !== snapshot.layout) {
+        stopAllAudio();
+        setSpeakerLayout(snapshot.layout);
+      }
+      syncStudioAshControls();
+      for (const [ch, pos] of Object.entries(snapshot.positions || {})) {
+        const obj = speakerObjects[ch];
+        if (!obj || ![pos?.x, pos?.y, pos?.z].every(Number.isFinite)) continue;
+        obj.position.set(pos.x, pos.y, pos.z);
+        obj.lookAt(_getEarPosition());
+        updateSpeakerLine(ch);
+      }
+      // Legacy coordinates used the previous layout directions. Keep their
+      // radii, and keep explicit moves made in sessions saved with this geometry.
+      if (snapshot.studioGeometry !== 'ash-atmos' && studioCalibrationChannels().length)
+        placeStudioCalibration({});
+      updateSpeakerList();
+    }
 
     // Soundscape Mode restore
     if (snapshot.mode === 'soundscape' && Array.isArray(snapshot.soundscapeSources) && snapshot.soundscapeSources.length) {
@@ -13233,21 +13429,19 @@ window.addEventListener('load', () => {
 </div>
 <script>
 (function () {
-  // Targets = make_ir.py ITU (az counter-clockwise from front = left positive, el up)
-  const TARGETS = {
-    '714': [['FL',30,0],['FR',-30,0],['FC',0,0],['SL',110,0],['SR',-110,0],['RL',150,0],['RR',-150,0],
-            ['TFL',70,45],['TFR',-70,45],['TSL',110,45],['TSR',-110,45]],
-  };
-  TARGETS['716'] = TARGETS['714'].concat([['TRL',150,45],['TRR',-150,45]]);
-  const KEY = 'ashCalibration_v1';
   const st = { layout: '716', idx: 0, ch: {}, done: {}, playing: false, ab: false, src: null, voice: null,
                out: null, entries: null, norm: 1, elMin: -45, elMax: 60, sofaName: '',
                signal: 'pulse', signalFile: null, signalFileName: '', signalLoad: 0 };
   const wrap = a => { a = ((a % 360) + 540) % 360 - 180; return a === -180 ? 180 : a; };
-  function load() { try { const s = JSON.parse(localStorage.getItem(KEY) || '{}');
-    if (s.layout) st.layout = s.layout; st.ch = s.ch || {}; st.done = s.done || {}; } catch (_) {} }
-  function save() { try { localStorage.setItem(KEY, JSON.stringify({ layout: st.layout, ch: st.ch, done: st.done })); } catch (_) {} }
-  const targets = () => TARGETS[st.layout];
+  function load() {
+    const calibration = readAshCalibration();
+    st.layout = calibration.layout;
+    st.idx = Math.min(st.idx, ASH_CALIBRATION_TARGETS[st.layout].length - 1);
+    st.ch = calibration.ch;
+    st.done = calibration.done;
+  }
+  function save() { writeAshCalibration({ layout: st.layout, ch: st.ch, done: st.done }); }
+  const targets = () => ASH_CALIBRATION_TARGETS[st.layout];
   const cur = () => targets()[st.idx];
   function pos(name) { const t = targets().find(x => x[0] === name);
     return st.ch[name] ? st.ch[name] : { az: t[1], el: t[2] }; }
@@ -13475,7 +13669,7 @@ window.addEventListener('load', () => {
   window.calNext = function () { st.done[cur()[0]] = true; st.ab = false; if (st.idx < targets().length - 1) st.idx++; save(); route(); render(); };
   window.calExport = function () {
     const ch = {};
-    TARGETS['716'].forEach(t => { const p = pos(t[0]); ch[t[0]] = { az: wrap(p.az), el: p.el, target_az: t[1], target_el: t[2], confirmed: !!st.done[t[0]] }; });
+    ASH_CALIBRATION_TARGETS['716'].forEach(t => { const p = pos(t[0]); ch[t[0]] = { az: wrap(p.az), el: p.el, target_az: t[1], target_el: t[2], confirmed: !!st.done[t[0]] }; });
     const data = { format: 'ash-atmos-kalibrierung', version: 1, created: new Date().toISOString(), sofa: st.sofaName || null,
       convention: 'az: Grad gegen den Uhrzeigersinn ab vorne (links positiv), el: Grad nach oben; ITU-Ziele wie make_ir.py',
       channels: ch };
@@ -13485,14 +13679,22 @@ window.addEventListener('load', () => {
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
     if (typeof log === 'function') log('🎯 Kalibrierung gespeichert: ash-kalibrierung.json', 'ok');
   };
-  window.calImportFile = function (input) {
-    const f = input.files[0]; input.value = ''; if (!f) return;
-    f.text().then(t => { const d = JSON.parse(t); st.ch = {}; st.done = {};
-      Object.entries(d.channels || {}).forEach(([n, v]) => {
-        if (v.az !== v.target_az || v.el !== v.target_el) st.ch[n] = { az: v.az, el: v.el };
-        if (v.confirmed) st.done[n] = true; });
-      save(); route(); render(); }).catch(e => alert('Datei nicht lesbar: ' + e.message));
+  window.calImportFile = async function (input) {
+    const file = input.files[0]; input.value = ''; if (!file) return;
+    try {
+      const calibration = await readAshCalibrationFile(file);
+      st.ch = calibration.ch;
+      st.done = calibration.done;
+      save(); route(); render();
+    } catch (e) { alert('Datei nicht lesbar: ' + e.message); }
   };
+
+  window.addEventListener('ash-calibration-changed', () => {
+    if (document.getElementById('calModal').style.display !== 'block') return;
+    load();
+    route();
+    render();
+  });
 
   // keys: captured before the app's own shortcuts while the dialog is open
   window.addEventListener('keydown', e => {
