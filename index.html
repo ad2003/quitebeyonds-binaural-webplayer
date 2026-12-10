@@ -13742,10 +13742,13 @@ window.addEventListener('load', () => {
   #localizationTest button, #localizationTest select { padding: 5px 8px; border: 1px solid var(--border); border-radius: 4px;
     background: var(--bg-card); color: var(--text); }
   #localizationTest button:disabled { opacity: .5; }
-  #localizationTest canvas { display: block; width: min(100%, 440px); height: auto; margin-inline: auto;
+  #localizationTest canvas { display: block; width: min(100%, 320px); height: auto; margin-inline: auto;
     cursor: crosshair; background: #0f172a; border-radius: 6px; touch-action: manipulation; }
   #localizationTest canvas:focus-visible { outline: 2px solid var(--accent); }
   #localizationTest .local-progress { display: flex; align-items: center; gap: 8px; }
+  #localizationTest .local-elevation { display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); gap: 6px; }
+  #localizationTest .local-elevation button { min-height: 52px; }
+  #localizationTest .local-elevation button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
   #localizationTest progress { flex: 1; min-width: 0; height: 5px; accent-color: var(--accent); }
   #localizationTest #localStatus:empty { display: none; }
   #localizationTest .local-table { max-width: 100%; overflow-x: auto; }
@@ -13762,6 +13765,7 @@ window.addEventListener('load', () => {
     <p>Use headphones. Compare listeners first, calibrate on the one you choose, then check the calibration.</p>
     <label>Test <select id="localMode">
       <option value="compare">Compare listeners</option><option value="check">Check calibration</option>
+      <option value="height">Height check</option>
     </select></label>
     <label>Local SOFA files <input id="localSofas" type="file" accept=".sofa" multiple></label>
     <p id="localFileHelp">Select at least three SOFAs. Each listener gets 20 trials.</p>
@@ -13774,8 +13778,7 @@ window.addEventListener('load', () => {
       <option value="clap">Clap</option><option value="shaker">Shaker</option><option value="pulse">Pink-noise pulses</option>
     </select></label>
     <label>Level <input type="range" id="localVolume" min="-40" max="-12" value="-22"></label>
-    <p>Click where you hear the sound. The center is overhead, and the marked ring is ear height.
-      Three practice trials show the actual direction after each answer. Press Space to pause, Backspace to go back, or Esc to close.</p>
+    <p>Three practice trials show the actual answer. Space pauses, Backspace goes back, and Esc closes the test.</p>
     <button id="localStart">Start test</button>
   </section>
   <section id="localTrial" hidden>
@@ -13784,13 +13787,28 @@ window.addEventListener('load', () => {
       <progress id="localProgressBar" aria-label="Trial progress"></progress>
       <button id="localBack" title="Undo the last answer (Backspace)">Back</button>
     </div>
-    <canvas id="localMap" width="440" height="440" tabindex="0"
-      aria-label="Direction dome. Click to answer, or use arrow keys and Enter."></canvas>
+    <div id="localDirection">
+      <p>1. Choose the direction</p>
+      <canvas id="localMap" width="320" height="320" tabindex="0"
+        aria-label="Direction circle. Click a direction, or use the left and right arrows and Enter."></canvas>
+    </div>
+    <p id="localElevationPrompt" tabindex="-1">2. Choose the height</p>
+    <div id="localElevation" class="local-elevation" role="group" aria-labelledby="localElevationPrompt"></div>
+    <p id="localFeedback" role="status" hidden></p>
+  </section>
+  <section id="localBreak" hidden>
+    <h3>Take a break</h3>
+    <p id="localBreakCount"></p>
+    <div class="local-actions">
+      <button id="localContinue">Continue</button>
+      <button id="localBreakBack">Back</button>
+    </div>
   </section>
   <section id="localResults" hidden>
     <p id="localSummary"></p>
     <p id="localSpread"></p>
     <div class="local-table" id="localTable"></div>
+    <div id="localConfusions"></div>
     <details id="localDetails">
       <summary>Trial directions (left-positive azimuth / elevation)</summary>
       <div class="local-table" id="localDirections"></div>
@@ -13810,13 +13828,30 @@ window.addEventListener('load', () => {
   const modeControl = byId('localMode');
   const fileControl = byId('localSofas');
   const setup = byId('localSetup'), trialView = byId('localTrial'), resultsView = byId('localResults');
-  const status = byId('localStatus');
+  const status = byId('localStatus'), breakView = byId('localBreak');
   const rounds = [];
   const activeSofaIds = new WeakMap();
   let generation = 0, session = null, voice = null, feedbackTimer = null;
   const wrap = az => ((az % 360 + 540) % 360) - 180;
   const point = (az, el) => ({ az, el });
   const deg = Math.PI / 180;
+  const elevations = [
+    {label:'Clearly above', category:'above', degrees:55},
+    {label:'Slightly above', category:'above', degrees:25},
+    {label:'Ear height', category:'ear', degrees:0},
+    {label:'Slightly below', category:'below', degrees:-20},
+    {label:'Clearly below', category:'below', degrees:-40},
+  ];
+  const heightChoices = [
+    {label:'Above me', category:'above', key:'ArrowUp', hint:'↑'},
+    {label:'Ear height', category:'ear', key:'ArrowRight', hint:'→'},
+    {label:'Below me', category:'below', key:'ArrowDown', hint:'↓'},
+  ];
+  const categoryNames = {above:'Above', ear:'Ear height', below:'Below'};
+  const categoryKeys = Object.keys(categoryNames);
+  // Treat the small region around horizontal as ear height, including coarse-grid offsets.
+  const elevationCategory = el => el > 10 ? 'above' : el < -10 ? 'below' : 'ear';
+  const choices = () => session.mode === 'height' ? heightChoices : elevations;
   const directions = [
     [0,0], [15,0], [-15,0], [45,0], [-45,0], [90,0], [-90,0], [135,0], [-135,0],
     [165,0], [-165,0], [180,0], [0,30], [30,45], [-30,45], [75,60], [-75,60],
@@ -13843,13 +13878,14 @@ window.addEventListener('load', () => {
   }
 
   function changeMode() {
-    const check = modeControl.value === 'check';
-    byId('localCalibration').hidden = !check;
-    if (check && fileControl.files.length > 1) fileControl.value = '';
-    fileControl.multiple = !check;
-    byId('localFileHelp').textContent = check
-      ? 'Select one SOFA or leave empty to use the SOFA loaded in the player. Each direction gets two trials per condition.'
-      : 'Select at least three SOFAs. Each listener gets 20 trials.';
+    const compare = modeControl.value === 'compare';
+    byId('localCalibration').hidden = modeControl.value !== 'check';
+    if (!compare && fileControl.files.length > 1) fileControl.value = '';
+    fileControl.multiple = compare;
+    byId('localFileHelp').textContent = compare
+      ? 'Select at least three SOFAs. Each listener gets 20 trials.'
+      : 'Select one SOFA or leave empty to use the SOFA loaded in the player.' +
+        (modeControl.value === 'height' ? ' The height check has 24 trials.' : ' Each direction gets two trials per condition.');
   }
 
   function measuredTrial(listener, target, request, metadata = {}) {
@@ -13879,6 +13915,17 @@ window.addEventListener('load', () => {
       const request = condition === 'itu' ? target : adjust({id, az, el, anchors});
       return [1,2].map(repetition => measuredTrial(listener, target, request, {channel:id, condition, repetition}));
     })));
+  }
+
+  function heightTrials(listener) {
+    const sides = shuffle([90, -90, 90, -90, 90, -90, 90, -90]);
+    // Start with three repetitions per cell, omit one on each diagonal.
+    // This gives eight trials per elevation and eight per direction group.
+    return shuffle([0, 30, 60].flatMap((el, row) => [0, 'side', 180].flatMap((az, col) =>
+      Array.from({length: row === col ? 2 : 3}, () => {
+        const direction = point(az === 'side' ? sides.pop() : az, el);
+        return measuredTrial(listener, direction, direction);
+      }))));
   }
 
   function irRms(buffer) {
@@ -13918,14 +13965,17 @@ window.addEventListener('load', () => {
 
   function showTrial() {
     resultsView.hidden = true;
+    breakView.hidden = true;
     trialView.hidden = false;
     byId('localHeader').hidden = true;
     session.feedback = null;
+    session.azimuth = null;
     session.cursor = null;
     session.offset = 0;
     renderProgress();
-    drawDome();
-    canvas.focus();
+    renderQuestions();
+    if (session.mode === 'height') byId('localElevationPrompt').focus();
+    else canvas.focus();
     if (!session.paused) playTrial();
   }
 
@@ -13944,9 +13994,9 @@ window.addEventListener('load', () => {
     try {
       const ctx = getAudioContext();
       await ctx.resume();
-      const layout = choosing ? null : byId('localLayout').value;
+      const layout = mode === 'check' ? byId('localLayout').value : null;
       const file = byId('localCalibrationFile').files[0];
-      const calibration = choosing ? null : file ? await readAshCalibrationFile(file) : readAshCalibration();
+      const calibration = mode !== 'check' ? null : file ? await readAshCalibrationFile(file) : readAshCalibration();
       if (calibration && !Object.keys(calibration.ch).length && !Object.keys(calibration.done).length)
         throw new Error('Load a calibration JSON or save a calibration in the dialog first.');
       const listeners = [];
@@ -13966,8 +14016,9 @@ window.addEventListener('load', () => {
       }
       const trials = choosing ? interleave(listeners.map(listener => directions.map(([az, el]) =>
         measuredTrial(listener, point(az, el), point(az, el)))))
-        : calibrationTrials(listeners[0], layout, calibration);
-      const practice = [[-55, 0], [70, 55], [145, 25]].map(([az, el]) => {
+        : mode === 'height' ? heightTrials(listeners[0]) : calibrationTrials(listeners[0], layout, calibration);
+      const practiceDirections = mode === 'height' ? [[0, 0], [90, 30], [180, 60]] : [[-55, 0], [70, 55], [145, 25]];
+      const practice = practiceDirections.map(([az, el]) => {
         const target = point(az, el);
         return measuredTrial(listeners[0], target, target);
       });
@@ -13980,8 +14031,9 @@ window.addEventListener('load', () => {
       stopAllAudio();
       calClose();
       session = { mode, layout, ctx, signal, signalName:selector.selectedOptions[0].textContent,
-        level:Number(byId('localVolume').value), listeners, trials, practice, index:0, answers:[], paused:false };
+        level:Number(byId('localVolume').value), listeners, trials, practice, index:0, answers:[], paused:false, breaks:new Set() };
       setup.hidden = true;
+      buildElevationButtons();
       showTrial();
     } catch (err) {
       if (token === generation) status.textContent = err.message;
@@ -14022,50 +14074,64 @@ window.addEventListener('load', () => {
   }
 
   const canvas = byId('localMap');
-  const center = canvas.width / 2;
-  const domeRadius = 171;
-  const scale = domeRadius / 120;
-  function marker(g, direction, color, size) {
-    const radius = (90 - Math.max(-30, Math.min(90, direction.el))) * scale;
-    const az = direction.az * deg;
-    const x = center - radius * Math.sin(az), y = center - radius * Math.cos(az);
-    g.beginPath(); g.arc(x, y, size, 0, 2 * Math.PI);
-    g.fillStyle = color; g.fill();
-    g.strokeStyle = '#0f172a'; g.lineWidth = 2; g.stroke();
-  }
-
-  function drawDome() {
+  const elevationButtons = byId('localElevation');
+  const center = canvas.width / 2, circleRadius = 121;
+  function drawCircle() {
     const g = canvas.getContext('2d');
     g.clearRect(0, 0, canvas.width, canvas.height);
-    const rings = [[60, '60°'], [30, '30°'], [0, 'Ear height · 0°'], [-30, '−30°']];
-    g.font = '13px sans-serif';
-    g.textAlign = 'center';
-    g.textBaseline = 'middle';
-    for (const [elevation, label] of rings) {
-      const radius = (90 - elevation) * scale;
-      g.beginPath(); g.arc(center, center, radius, 0, 2 * Math.PI);
-      g.lineWidth = elevation === 0 ? 2 : 1;
-      g.strokeStyle = elevation === 0 ? '#fbbf24' : '#64748b'; g.stroke();
-      const x = center + radius * Math.SQRT1_2, y = center - radius * Math.SQRT1_2;
-      g.strokeStyle = '#0f172a'; g.lineWidth = 5; g.strokeText(label, x, y);
-      g.fillStyle = elevation === 0 ? '#fde68a' : '#cbd5e1'; g.fillText(label, x, y);
-    }
-    g.font = '600 14px sans-serif';
+    g.beginPath(); g.arc(center, center, circleRadius, 0, 2 * Math.PI);
+    g.strokeStyle = '#94a3b8'; g.lineWidth = 2; g.stroke();
+    g.font = '600 14px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
     g.fillStyle = '#e2e8f0';
-    g.fillText('Front', center, 29); g.fillText('Rear', center, canvas.height - 29);
-    g.fillText('L', 32, center); g.fillText('R', canvas.width - 32, center);
+    g.fillText('Front', center, 20); g.fillText('Rear', center, canvas.height - 20);
+    g.fillText('L', 20, center); g.fillText('R', canvas.width - 20, center);
     g.fillStyle = '#94a3b8';
     g.beginPath(); g.ellipse(center, center, 11, 13, 0, 0, 2 * Math.PI); g.fill();
     g.fillRect(center - 14, center - 4, 3, 8); g.fillRect(center + 11, center - 4, 3, 8);
     g.beginPath(); g.moveTo(center - 4, center - 10); g.lineTo(center, center - 19);
     g.lineTo(center + 4, center - 10); g.fill();
-    if (session.feedback) {
-      marker(g, session.feedback.response, '#38bdf8', 8);
-      if (isPractice()) {
-        marker(g, activeTrial().played, '#4ade80', 6);
-        g.fillStyle = '#86efac'; g.fillText('Actual direction', center, canvas.height - 10);
-      }
-    } else if (session.cursor) marker(g, session.cursor, '#38bdf8', 6);
+
+    function marker(azimuth, color, size) {
+      if (azimuth === null) return;
+      const az = azimuth * deg;
+      g.beginPath();
+      g.arc(center - circleRadius * Math.sin(az), center - circleRadius * Math.cos(az), size, 0, 2 * Math.PI);
+      g.fillStyle = color; g.fill();
+    }
+    marker(session.azimuth ?? session.cursor, '#38bdf8', 8);
+    if (session.feedback && isPractice()) marker(activeTrial().played.az, '#4ade80', 6);
+  }
+
+  function renderQuestions() {
+    const height = session.mode === 'height';
+    byId('localDirection').hidden = height;
+    byId('localElevationPrompt').textContent = height ? 'Where did you hear it?' : '2. Choose the height';
+    if (!height) drawCircle();
+    const disabled = session.paused || !!session.feedback || (!height && session.azimuth === null);
+    for (const [index, button] of [...elevationButtons.children].entries()) {
+      button.disabled = disabled;
+      button.setAttribute('aria-pressed', String(session.feedback?.choice === index));
+    }
+    const message = byId('localFeedback');
+    message.hidden = !session.feedback || !isPractice();
+    if (!message.hidden) message.textContent = 'Actual height: ' + categoryNames[elevationCategory(activeTrial().played.el)];
+  }
+
+  function buildElevationButtons() {
+    elevationButtons.replaceChildren(...choices().map(({label, hint}, index) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = `${hint ?? index + 1} · ${label}`;
+      button.onclick = () => answer(index);
+      return button;
+    }));
+  }
+
+  function selectAzimuth(azimuth) {
+    if (!session || trialView.hidden || session.paused || session.feedback) return;
+    session.azimuth = azimuth;
+    session.cursor = azimuth;
+    renderQuestions();
   }
 
   canvas.onclick = event => {
@@ -14073,9 +14139,8 @@ window.addEventListener('load', () => {
     const x = (event.clientX - rect.left) / rect.width * canvas.width - center;
     const y = (event.clientY - rect.top) / rect.height * canvas.height - center;
     const radius = Math.hypot(x, y);
-    if (radius > domeRadius + 1) return;
-    const az = radius < 1 ? 0 : Math.round(Math.atan2(-x, -y) / deg);
-    answer(point(az, Math.max(-30, Math.round(90 - radius / scale))));
+    if (radius < 12 || radius > center) return;
+    selectAzimuth(Math.round(Math.atan2(-x, -y) / deg));
   };
 
   function axisConfused(expected, heard) {
@@ -14094,10 +14159,55 @@ window.addEventListener('load', () => {
     };
   }
 
+  function averageRanks(values) {
+    const order = values.map((value, index) => ({value, index})).sort((a,b) => a.value - b.value);
+    const ranks = Array(values.length);
+    for (let start = 0; start < order.length;) {
+      let end = start + 1;
+      while (end < order.length && order[end].value === order[start].value) end++;
+      const meanRank = (start + end + 1) / 2;
+      for (let i = start; i < end; i++) ranks[order[i].index] = meanRank;
+      start = end;
+    }
+    return ranks;
+  }
+
+  function elevationMetrics(answers) {
+    const confusion = Object.fromEntries(categoryKeys.map(key => [key,
+      Object.fromEntries(categoryKeys.map(answer => [answer, 0]))]));
+    for (const {elevation} of answers) confusion[elevation.expected][elevation.answered]++;
+    const correct = categoryKeys.reduce((sum, key) => sum + confusion[key][key], 0);
+    const played = averageRanks(answers.map(a => a.played.el));
+    const options = Object.fromEntries([...choices()].reverse().map(({label}, i) => [label, i]));
+    const heard = averageRanks(answers.map(a => options[a.elevation.choice]));
+    const centerRank = (answers.length + 1) / 2;
+    let cross = 0, playedVariance = 0, heardVariance = 0;
+    for (let i = 0; i < played.length; i++) {
+      const x = played[i] - centerRank, y = heard[i] - centerRank;
+      cross += x * y;
+      playedVariance += x * x;
+      heardVariance += y * y;
+    }
+    const denominator = Math.sqrt(playedVariance * heardVariance);
+    return { correct, accuracy:correct / answers.length, confusion,
+      spearman:denominator ? cross / denominator : null };
+  }
+
+  function binomialPValue(correct, trials) {
+    let mass = Math.pow(2 / 3, trials);
+    let tail = 0;
+    for (let k = 0; k <= trials; k++) {
+      if (k >= correct) tail += mass;
+      mass *= (trials - k) / (k + 1) * 0.5;
+    }
+    return Math.min(1, tail);
+  }
+
   function metrics(answers) {
     const total = key => answers.reduce((sum, answer) => sum + Number(answer[key]), 0);
     return {
       trials: answers.length,
+      elevation: elevationMetrics(answers),
       meanAngularError: total('angularError') / answers.length,
       meanElevationError: answers.reduce((sum, answer) => sum + Math.abs(answer.elevationBias), 0) / answers.length,
       elevationBias: total('elevationBias') / answers.length,
@@ -14106,12 +14216,15 @@ window.addEventListener('load', () => {
     };
   }
 
-  function answer(response) {
+  function answer(choice) {
     if (!session || trialView.hidden || session.paused || session.feedback || !voice) return;
+    if (session.mode !== 'height' && session.azimuth === null) return;
+    const selected = choices()[choice];
+    if (!selected) return;
     stopVoice();
-    session.feedback = { response, remaining:isPractice() ? 1000 : 400 };
+    session.feedback = { choice, remaining:isPractice() ? 1000 : 300 };
     renderProgress();
-    drawDome();
+    renderQuestions();
     scheduleAdvance();
   }
 
@@ -14122,16 +14235,41 @@ window.addEventListener('load', () => {
       feedbackTimer = null;
       if (!isPractice()) {
         const {listener, target, played, request, channel, condition, repetition} = activeTrial();
-        const {response} = feedback;
+        const {choice} = feedback;
+        const selected = choices()[choice];
+        const category = elevationCategory(played.el);
+        const elevation = { expected:category, answered:selected.category, choice:selected.label };
         const metadata = session.mode === 'check' ? {channel, condition, repetition} : {};
         const reference = session.mode === 'compare' ? played : target;
-        session.answers.push({ listenerId:listener.id, target, request, played, response, ...metadata, ...score(reference, response) });
+        const response = session.mode === 'height' ? { elevation:selected.category } : point(session.azimuth, selected.degrees);
+        const angular = session.mode === 'height' ? {} : score(reference, response);
+        session.answers.push({ listenerId:listener.id, target, request, played, response, elevation, ...metadata, ...angular });
       }
       session.index++;
       if (session.index === session.practice.length + session.trials.length) showResults();
+      else if (session.mode !== 'height' && session.answers.length && session.answers.length % 20 === 0 &&
+          !session.breaks.has(session.answers.length)) showBreak();
       else showTrial();
     }, feedback.remaining);
   }
+
+  function showBreak() {
+    session.feedback = null;
+    trialView.hidden = true;
+    breakView.hidden = false;
+    byId('localHeader').hidden = false;
+    byId('localBreakCount').textContent = `${session.answers.length} / ${session.trials.length} trials completed`;
+    byId('localContinue').focus();
+  }
+
+  function continueAfterBreak() {
+    if (breakView.hidden) return;
+    session.breaks.add(session.answers.length);
+    showTrial();
+  }
+
+  byId('localContinue').onclick = continueAfterBreak;
+  byId('localBreakBack').onclick = back;
 
   function togglePause() {
     if (!session || trialView.hidden) return;
@@ -14145,10 +14283,11 @@ window.addEventListener('load', () => {
     } else if (session.feedback) scheduleAdvance();
     else playTrial();
     renderProgress();
+    renderQuestions();
   }
 
   function back() {
-    if (!session || (trialView.hidden && resultsView.hidden)) return;
+    if (!session || (trialView.hidden && resultsView.hidden && breakView.hidden)) return;
     if (session.feedback && !trialView.hidden) clearTimeout(feedbackTimer);
     else {
       if (session.index === 0) return;
@@ -14178,8 +14317,44 @@ window.addEventListener('load', () => {
   }
 
   const degrees = value => value.toFixed(1) + '°';
-  const metricCells = m => [degrees(m.meanAngularError), degrees(m.meanElevationError), degrees(m.elevationBias),
+  const percent = value => (value * 100).toFixed(1) + '%';
+  const rho = value => value === null ? '—' : value.toFixed(2);
+  const metricCells = m => [percent(m.elevation.accuracy), rho(m.elevation.spearman),
+    degrees(m.meanAngularError), degrees(m.meanElevationError), degrees(m.elevationBias),
     m.frontBackConfusions, m.leftRightConfusions];
+
+  function renderConfusion(title, elevation) {
+    const details = document.createElement('details');
+    const label = document.createElement('summary');
+    label.textContent = title;
+    const container = document.createElement('div');
+    container.className = 'local-table';
+    details.append(label, container);
+    byId('localConfusions').append(details);
+    renderTable(['Played / answered', ...Object.values(categoryNames)],
+      categoryKeys.map(expected => [categoryNames[expected],
+        ...categoryKeys.map(answered => elevation.confusion[expected][answered])]), container);
+  }
+
+  function heightResults(result, listener, answers) {
+    const elevation = elevationMetrics(answers);
+    const pValue = binomialPValue(elevation.correct, answers.length);
+    result.listener = {id:listener.id, name:listener.name};
+    result.overall = {trials:answers.length, ...elevation, chance:1/3, pValue, aboveChance:pValue < .05};
+    result.byElevation = [0, 30, 60].map(target => {
+      const group = answers.filter(a => a.target.el === target);
+      return {target, trials:group.length, ...elevationMetrics(group)};
+    });
+    renderTable(['Requested elevation', 'Correct / trials', 'Accuracy'], result.byElevation.map(row =>
+      [degrees(row.target), `${row.correct} / ${row.trials}`, percent(row.accuracy)]));
+    renderConfusion('Elevation confusion table', elevation);
+    byId('localConfusions').firstElementChild.open = true;
+    byId('localSummary').textContent = `${elevation.correct} / ${answers.length} correct (${percent(elevation.accuracy)}). ` +
+      `${pValue < .05 ? 'Above chance' : 'No clear evidence of above-chance performance'} against 33% uniform guessing ` +
+      `(one-sided binomial p ${pValue < .001 ? '< 0.001' : '= ' + pValue.toFixed(3)}). Spearman ρ: ${rho(elevation.spearman)}.`;
+    byId('localSpread').textContent = 'Targets are at ear height or above. Played elevations within ±10° count as ear height. The chance benchmark assumes equally likely guesses across all three buttons.';
+  }
+
   function showResults() {
     trialView.hidden = true;
     resultsView.hidden = false;
@@ -14189,13 +14364,19 @@ window.addEventListener('load', () => {
     const result = { version:1, mode, layout, signal:session.signalName, created:new Date().toISOString(), trials:answers };
     const spreadView = byId('localSpread');
     spreadView.textContent = '';
-    if (mode === 'compare') {
+    byId('localConfusions').replaceChildren();
+    if (mode === 'height') {
+      heightResults(result, listeners[0], answers);
+    } else if (mode === 'compare') {
+      result.angularMetricsApproximate = true;
       result.ranking = listeners.map(({id, name}) => ({ id, name, ...metrics(answers.filter(a => a.listenerId === id)) }))
         .sort((a,b) => a.meanAngularError - b.meanAngularError);
-      renderTable(['Rank', 'SOFA', 'Angular error', 'Elevation error', 'Elevation bias', 'Front/back', 'Left/right'],
+      renderTable(['Rank', 'SOFA', 'Height accuracy', 'Spearman ρ', 'Angular error (approx.)', 'Elevation error (approx.)', 'Elevation bias (approx.)', 'Front/back', 'Left/right'],
         result.ranking.map((m,i) => [i+1, m.name, ...metricCells(m)]));
-      byId('localSummary').textContent = 'Ranked by mean angular error against the SOFA measurement played. Positive elevation bias means you heard the sound too high.';
+      for (const listener of result.ranking) renderConfusion(listener.name + ' · elevation confusion', listener.elevation);
+      byId('localSummary').textContent = 'Ranked by approximate mean angular error. Height accuracy uses above, ear height (within ±10°), and below; Spearman ρ compares played height with the order of the answers.';
     } else {
+      result.angularMetricsApproximate = true;
       const byCondition = (condition, channel) => metrics(answers.filter(a => a.condition === condition && (!channel || a.channel === channel)));
       result.listener = { id:listeners[0].id, name:listeners[0].name };
       result.overall = { itu:byCondition('itu'), calibrated:byCondition('calibrated') };
@@ -14205,13 +14386,18 @@ window.addEventListener('load', () => {
           return { channel, itu, calibrated, worse:calibrated.meanAngularError > itu.meanAngularError + 1e-6 };
         });
       const pair = (a, b, format = v => v) => `${format(a)} / ${format(b)}`;
-      renderTable(['Channel', 'Angular error', 'Elevation bias', 'Front/back', 'Change'],
+      renderTable(['Channel', 'Height accuracy', 'Spearman ρ', 'Angular error (approx.)', 'Elevation bias (approx.)', 'Front/back', 'Angular change'],
         result.channels.map(({channel, itu, calibrated, worse}) => [
-          channel, pair(itu.meanAngularError, calibrated.meanAngularError, degrees),
+          channel, pair(itu.elevation.accuracy, calibrated.elevation.accuracy, percent),
+          pair(itu.elevation.spearman, calibrated.elevation.spearman, rho), pair(itu.meanAngularError, calibrated.meanAngularError, degrees),
           pair(itu.elevationBias, calibrated.elevationBias, degrees),
           pair(itu.frontBackConfusions, calibrated.frontBackConfusions), worse ? 'Worse' : '',
         ]));
-      byId('localSummary').textContent = `ITU / calibrated. Mean angular error: ${pair(result.overall.itu.meanAngularError, result.overall.calibrated.meanAngularError, degrees)}. Positive elevation bias means you heard the sound too high.`;
+      const {itu:baseline, calibrated:adjusted} = result.overall;
+      renderConfusion('ITU · elevation confusion', baseline.elevation);
+      renderConfusion('Calibrated · elevation confusion', adjusted.elevation);
+      byId('localSummary').textContent = `ITU / calibrated. Height accuracy (ear height within ±10°): ${pair(baseline.elevation.accuracy, adjusted.elevation.accuracy, percent)}. ` +
+        `Spearman ρ: ${pair(baseline.elevation.spearman, adjusted.elevation.spearman, rho)}. Approximate angular error: ${pair(baseline.meanAngularError, adjusted.meanAngularError, degrees)}.`;
       const key = listeners[0].key;
       const settings = JSON.stringify([layout, session.signalName, session.level, session.trials.filter(t => t.condition === 'calibrated' && t.repetition === 1)
         .map(({channel, request}) => ({channel, request})).sort((a,b) => a.channel.localeCompare(b.channel))]);
@@ -14223,28 +14409,31 @@ window.addEventListener('load', () => {
       const measures = history.measures;
       if (measures.length > 1) {
         const range = (condition, field) => {
-          const values = measures.map(run => run[condition][field]);
+          const values = measures.map(run => field === 'elevationAccuracy' ? run[condition].elevation.accuracy : run[condition][field]);
           return { min:Math.min(...values), max:Math.max(...values) };
         };
         result.repeatability = { runs:measures.length };
         for (const condition of ['itu', 'calibrated']) result.repeatability[condition] = {
           meanAngularError:range(condition, 'meanAngularError'),
           elevationBias:range(condition, 'elevationBias'),
+          elevationAccuracy:range(condition, 'elevationAccuracy'),
         };
         const spread = ({min, max}) => `${degrees(min)} to ${degrees(max)}`;
         const { itu, calibrated } = result.repeatability;
-        spreadView.textContent = `Range across ${measures.length} runs (ITU / calibrated). Angular error: ${pair(itu.meanAngularError, calibrated.meanAngularError, spread)}. Elevation bias: ${pair(itu.elevationBias, calibrated.elevationBias, spread)}.`;
+        const accuracy = ({min, max}) => `${percent(min)} to ${percent(max)}`;
+        spreadView.textContent = `Range across ${measures.length} runs (ITU / calibrated). Height accuracy: ${pair(itu.elevationAccuracy, calibrated.elevationAccuracy, accuracy)}. Approximate angular error: ${pair(itu.meanAngularError, calibrated.meanAngularError, spread)}. Approximate elevation bias: ${pair(itu.elevationBias, calibrated.elevationBias, spread)}.`;
       }
     }
     const direction = ({az, el}) => `${degrees(az)} / ${degrees(el)}`;
     const names = new Map(listeners.map(({id, name}) => [id, name]));
     byId('localDetails').open = false;
-    renderTable(['Trial', mode === 'compare' ? 'SOFA' : 'Channel / condition',
-      'Target', 'Requested', 'SOFA point', 'Heard'], answers.map((answer, index) => [
+    renderTable(['Trial', mode === 'check' ? 'Channel / condition' : 'SOFA',
+      'Target', 'Requested', 'SOFA point', mode === 'height' ? 'Heard height' : 'Heard direction / height'], answers.map((answer, index) => [
       index + 1,
-      mode === 'compare' ? names.get(answer.listenerId)
+      mode !== 'check' ? names.get(answer.listenerId)
         : `${answer.channel} / ${answer.condition === 'itu' ? 'ITU' : 'Calibrated'}`,
-      direction(answer.target), direction(answer.request), direction(answer.played), direction(answer.response),
+      direction(answer.target), direction(answer.request), direction(answer.played),
+      mode === 'height' ? answer.elevation.choice : `${degrees(answer.response.az)} / ${answer.elevation.choice}`,
     ]), byId('localDirections'));
     session.result = result;
   }
@@ -14264,6 +14453,7 @@ window.addEventListener('load', () => {
     setup.hidden = false;
     trialView.hidden = true;
     resultsView.hidden = true;
+    breakView.hidden = true;
   }
   byId('localRepeat').onclick = reset;
   dialog.addEventListener('close', reset);
@@ -14276,17 +14466,22 @@ window.addEventListener('load', () => {
       if (event.repeat) return;
       if (event.key === 'Backspace') back();
       else togglePause();
-    } else if (!trialView.hidden && event.target === canvas && !session.paused && !session.feedback) {
-      const moves = { ArrowLeft:[5,0], ArrowRight:[-5,0], ArrowUp:[0,5], ArrowDown:[0,-5] };
-      if (moves[event.key]) {
-        event.preventDefault();
-        const [az, el] = moves[event.key];
-        const cursor = session.cursor || point(0, 0);
-        session.cursor = point(wrap(cursor.az + az), Math.max(-30, Math.min(90, cursor.el + el)));
-        drawDome();
-      } else if (event.key === 'Enter' && session.cursor) {
-        event.preventDefault();
-        answer(session.cursor);
+      return;
+    }
+    if (trialView.hidden || session.paused || session.feedback) return;
+    if (session.mode === 'height') {
+      const choice = heightChoices.findIndex(option => option.key === event.key);
+      if (choice >= 0) { event.preventDefault(); if (!event.repeat) answer(choice); }
+    } else if (/^[1-5]$/.test(event.key)) {
+      event.preventDefault();
+      if (!event.repeat) answer(Number(event.key) - 1);
+    } else if (event.target === canvas && ['ArrowLeft', 'ArrowRight', 'Enter'].includes(event.key)) {
+      event.preventDefault();
+      if (event.key === 'Enter') selectAzimuth(session.cursor ?? 0);
+      else {
+        session.cursor = wrap((session.cursor ?? session.azimuth ?? 0) + (event.key === 'ArrowLeft' ? 5 : -5));
+        if (session.azimuth === null) drawCircle();
+        else selectAzimuth(session.cursor);
       }
     }
   });
