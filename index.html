@@ -1066,11 +1066,10 @@
         <button class="ch-btn active" id="ch-stereo" onclick="setSpeakerLayout('stereo')">2.0 Stereo</button>
         <button class="ch-btn" id="ch-51" onclick="setSpeakerLayout('5.1')">5.1</button>
         <button class="ch-btn" id="ch-71" onclick="setSpeakerLayout('7.1')">7.1</button>
-        <button class="ch-btn" id="ch-714" onclick="setSpeakerLayout('7.1.4')">7.1.4 Atmos</button>
-        <button class="ch-btn" id="ch-716" onclick="setSpeakerLayout('7.1.6')">7.1.6 Atmos</button>
+        <button class="ch-btn" id="ch-714" onclick="setSpeakerLayout('7.1.4')">7.1.4</button>
+        <button class="ch-btn" id="ch-716" onclick="setSpeakerLayout('7.1.6')">7.1.6</button>
       </div>
       <div id="studioAshControls" hidden>
-        <label><input type="checkbox" id="studioAshPositions" onchange="setStudioAshPositions(this.checked)"> ash-atmos positions</label>
         <div class="channel-config">
           <button type="button" class="ch-btn" onclick="applyStudioCalibration()">Kalibrierung anwenden</button>
           <button type="button" class="ch-btn" onclick="document.getElementById('studioAshImport').click()">Kalibrierung importieren…</button>
@@ -2288,12 +2287,14 @@ const ASH_STUDIO_CHANNELS = {
   '716': { FL:'L', FR:'R', FC:'C', SL:'LS', SR:'RS', RL:'LB', RR:'RB',
     TFL:'LTF', TFR:'RTF', TSL:'LTM', TSR:'RTM', TRL:'LTR', TRR:'RTR' },
 };
-let studioAshPositions = false;
+
+function ashCalibrationChannels(layout) {
+  const map = ASH_STUDIO_CHANNELS[layout];
+  return map ? ASH_CALIBRATION_TARGETS[layout].map(([id, az, el]) => ({ id, ch: map[id], az, el })) : [];
+}
 
 function studioCalibrationChannels() {
-  const layout = currentLayout.replaceAll('.', '');
-  const map = currentMode === 'studio' && ASH_STUDIO_CHANNELS[layout];
-  return map ? ASH_CALIBRATION_TARGETS[layout].map(([id, az, el]) => ({ id, ch: map[id], az, el })) : [];
+  return currentMode === 'studio' ? ashCalibrationChannels(currentLayout.replaceAll('.', '')) : [];
 }
 
 function convertAshAzimuth(az) {
@@ -2333,12 +2334,11 @@ async function readAshCalibrationFile(file) {
 function syncStudioAshControls() {
   const channels = studioCalibrationChannels();
   document.getElementById('studioAshControls').hidden = !channels.length;
-  document.getElementById('studioAshPositions').checked = studioAshPositions;
   document.getElementById('selCaptureCalibration').hidden = !channels.some(
     ({ch}) => ch === selectedObject?.userData?.channel && speakerObjects[ch] === selectedObject);
 }
 
-function placeStudioCalibration(offsets, useDefaultDirections = false) {
+function placeStudioCalibration(offsets) {
   const channels = studioCalibrationChannels();
   if (!channels.length) return;
   const ear = _getEarPosition();
@@ -2350,10 +2350,7 @@ function placeStudioCalibration(offsets, useDefaultDirections = false) {
     const { az, el } = offsets[target.id] || target;
     const a = convertAshAzimuth(az) * Math.PI / 180;
     const e = el * Math.PI / 180;
-    const direction = useDefaultDirections
-      ? new THREE.Vector3(...defaultSpeakerPos(target.ch, room.w, room.d, room.h)).sub(ear).normalize()
-      : new THREE.Vector3(Math.sin(a) * Math.cos(e), Math.sin(e), -Math.cos(a) * Math.cos(e)).applyQuaternion(head);
-    obj.position.copy(ear).addScaledVector(direction, distance);
+    obj.position.copy(ear).addScaledVector(headFrameDirection(a, e, head), distance);
     obj.lookAt(ear);
     updateSpeakerLine(target.ch);
     _pushHistory(target.ch);
@@ -2371,10 +2368,27 @@ function placeStudioCalibration(offsets, useDefaultDirections = false) {
   }
 }
 
-function setStudioAshPositions(enabled) {
-  studioAshPositions = enabled;
-  placeStudioCalibration({}, !enabled);
-  document.getElementById('studioAshStatus').textContent = '';
+function headFrameDirection(azimuth, elevation, head) {
+  return new THREE.Vector3(
+    Math.sin(azimuth) * Math.cos(elevation),
+    Math.sin(elevation),
+    -Math.cos(azimuth) * Math.cos(elevation)
+  ).applyQuaternion(head);
+}
+
+function resetStudioSpeakerPosition(ch, obj) {
+  const position = new THREE.Vector3(...defaultSpeakerPos(ch, room.w, room.d, room.h));
+  const target = currentMode === 'studio' && ch !== 'LFE' &&
+    ASH_STUDIO_CHANNELS[currentLayout.replaceAll('.', '')] && ITU_POSITIONS[currentLayout][ch];
+  const ear = _getEarPosition();
+  if (target) {
+    const radius = position.distanceTo(ear);
+    const azimuth = target.az * Math.PI / 180;
+    const elevation = target.el * Math.PI / 180;
+    position.copy(ear).addScaledVector(headFrameDirection(azimuth, elevation, listenerHeadQuaternion()), radius);
+  }
+  obj.position.copy(position);
+  if (listenerObject) obj.lookAt(target ? ear : listenerObject.position.clone().add(new THREE.Vector3(0, DUMMY_EAR_Y, 0)));
 }
 
 function applyStudioCalibration() {
@@ -2882,6 +2896,7 @@ function removeSpeaker(ch) {
 function setSpeakerLayout(layout) {
   if (layout !== currentLayout && (layout === '7.1.6' || currentLayout === '7.1.6')) stopAllAudio();
   selectedChannels.clear();
+  if (selectedObject?.userData?.channel) selectObject(null);
   // Remove old speakers
   Object.keys(speakerObjects).forEach(ch => removeSpeaker(ch));
 
@@ -2892,7 +2907,7 @@ function setSpeakerLayout(layout) {
   const channels = SPEAKER_LAYOUTS[layout] || [];
   channels.forEach(ch => buildSpeaker(ch));
   syncStudioAshControls();
-  if (studioAshPositions) placeStudioCalibration({});
+  if (studioCalibrationChannels().length) placeStudioCalibration({});
 
   updateSpeakerList();
   updateRoomDimensions();
@@ -2920,7 +2935,7 @@ function updateRoom() {
     ordered.forEach(ch => buildSpeaker(ch));
   }
   buildListener();
-  if (studioAshPositions) placeStudioCalibration({});
+  if (studioCalibrationChannels().length) placeStudioCalibration({});
   updateSpeakerList();
 }
 
@@ -3097,16 +3112,14 @@ const ITU_POSITIONS = {
     LFE: { az: -30, el: -15 }, LS: { az: -110, el: 0 }, RS: { az: 110, el: 0 },
     LB: { az: -135, el: 0 }, RB: { az: 135, el: 0 }
   },
-  '7.1.4': {
-    L: { az: -30, el: 0 }, R: { az: 30, el: 0 }, C: { az: 0, el: 0 },
-    LFE: { az: -30, el: -15 }, LS: { az: -110, el: 0 }, RS: { az: 110, el: 0 },
-    LB: { az: -135, el: 0 }, RB: { az: 135, el: 0 },
-    LTF: { az: -45, el: 45 }, RTF: { az: 45, el: 45 },
-    LTR: { az: -135, el: 45 }, RTR: { az: 135, el: 45 }
-  }
 };
-ITU_POSITIONS['7.1.6'] = { ...ITU_POSITIONS['7.1.4'],
-  LTM: { az: -90, el: 45 }, RTM: { az: 90, el: 45 } };
+for (const layout of ['7.1.4', '7.1.6']) {
+  ITU_POSITIONS[layout] = {
+    ...Object.fromEntries(ashCalibrationChannels(layout.replaceAll('.', '')).map(
+      ({ ch, az, el }) => [ch, { az: convertAshAzimuth(az), el }])),
+    LFE: ITU_POSITIONS['7.1'].LFE,
+  };
+}
 
 // ─── CUSTOM ENVIRONMENT DROPDOWN ──────────────────────────────────────────
 // Wird dynamisch befüllt nach fetchAshSpaces()
@@ -3299,7 +3312,7 @@ function onAcousticSpaceChanged() {
     if (audioState.playingChannels.has(ch)) updatePlayingPannerPosition(ch);
   });
 
-  if (studioAshPositions) placeStudioCalibration({});
+  if (studioCalibrationChannels().length) placeStudioCalibration({});
   updateSpeakerList();
   animateCameraTo(0, room.h * 1.5, room.d * 1.8);
 
@@ -5652,11 +5665,7 @@ function _ku100UpdateChannelIfActive(ch) {
 function resetSpeakerPos(ch) {
   const obj = speakerObjects[ch];
   if (!obj) return;
-  const pos = defaultSpeakerPos(ch, room.w, room.d, room.h);
-  obj.position.set(pos[0], pos[1], pos[2]);
-  if (listenerObject) {
-    obj.lookAt(listenerObject.position.clone().add(new THREE.Vector3(0, DUMMY_EAR_Y, 0)));
-  }
+  resetStudioSpeakerPosition(ch, obj);
   updateSpeakerLine(ch);
   updateSpeakerList();
   _ku100UpdateChannelIfActive(ch);
@@ -5741,9 +5750,7 @@ function resetAllSpeakers() {
   channels.forEach(ch => {
     const obj = speakerObjects[ch];
     if (!obj) return;
-    const pos = defaultSpeakerPos(ch, room.w, room.d, room.h);
-    obj.position.set(pos[0], pos[1], pos[2]);
-    if (listenerObject) obj.lookAt(listenerObject.position.clone().add(new THREE.Vector3(0, DUMMY_EAR_Y, 0)));
+    resetStudioSpeakerPosition(ch, obj);
     updateSpeakerLine(ch);
     _pushHistory(ch);
   });
@@ -12928,7 +12935,7 @@ const StateStore = (() => {
       timestamp:     new Date().toISOString(),
       room:          { w: room.w, d: room.d, h: room.h },
       layout:        currentLayout,
-      studioAshPositions,
+      ...(studioCalibrationChannels().length ? { studioGeometry: 'ash-atmos' } : {}),
       mode:          currentMode,
       soundscapeSources: currentMode === 'soundscape'
         ? soundscapeSources.map(s => ({ id: s.id, label: s.label, groupId: s.groupId || null, groupColor: s.groupColor || null }))
@@ -12969,7 +12976,6 @@ const StateStore = (() => {
     if (snapshot.dayMode     !== undefined) _newState.dayMode      = snapshot.dayMode;
 
     if (snapshot.mode !== 'soundscape' && SPEAKER_LAYOUTS[snapshot.layout] && scene) {
-      studioAshPositions = snapshot.studioAshPositions === true;
       if (currentMode === 'soundscape') {
         currentLayout = snapshot.layout;
         enterStudioMode(true);
@@ -12985,6 +12991,10 @@ const StateStore = (() => {
         obj.lookAt(_getEarPosition());
         updateSpeakerLine(ch);
       }
+      // Legacy coordinates used the previous layout directions. Keep their
+      // radii, and keep explicit moves made in sessions saved with this geometry.
+      if (snapshot.studioGeometry !== 'ash-atmos' && studioCalibrationChannels().length)
+        placeStudioCalibration({});
       updateSpeakerList();
     }
 
