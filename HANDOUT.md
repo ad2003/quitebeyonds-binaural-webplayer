@@ -63,8 +63,8 @@ Wichtige Stellen (Zeilen Stand 10.12. nach #16):
 - Mehrere Läufe hintereinander ermüden (Ausweichmuster) → max. 1–2 kurze Läufe pro Sitzung.
 
 ## Kopfhörer & ASH-Korrektur (10.12.2026)
-- Kopfhörer: **Beyerdynamic DT 900 Pro** (offener Over-Ear). ASH: Headphone Target Curve = ASH Target, Compensate Headphone Roll-off an (nur Bass, +4 dB @ 20 Hz).
-- Mit ASH-Kopfhörerkorrektur (DT 900 Pro, Samples A–N/Average) klangen Höhen/Grillen deutlich abgeschnitten; auch mit „Smooth High Frequencies“ an gefällt Max **ohne Korrektur besser** → Entscheidung: vorerst ohne Kopfhörerkorrektur.
+- Kopfhörer: **Beyerdynamic DT 990 Pro (250 Ω)** (offener Over-Ear). Achtung: in ASH war vermutlich **DT 900** als Korrekturmodell gewählt → falsches Modell, zuerst prüfen. ASH: Headphone Target Curve = ASH Target, Compensate Headphone Roll-off an (nur Bass, +4 dB @ 20 Hz).
+- Mit ASH-Kopfhörerkorrektur (gewählt: DT 900, Samples A–N/Average) klangen Höhen/Grillen deutlich abgeschnitten; auch mit „Smooth High Frequencies“ an gefällt Max **ohne Korrektur besser** → Entscheidung: vorerst ohne Kopfhörerkorrektur.
 - Folge: Die Kalibrierung (`ash-kalibrierung.json`) wurde **mit** Korrektur erstellt → ohne Korrektur neu kalibrieren oder prüfen (Decke/Ohrhöhe). Kalibrierung und Filmwiedergabe (ash-atmos, bisher „Korrektur an“) müssen dieselbe Einstellung nutzen.
 - Offen/optional: Height check – compare mit vs. ohne Korrektur (seitlich/vorne), um zu sehen, ob die Korrektur die Ortung beeinflusst; bei Gleichstand gilt der Geschmack.
 - Noch prüfen (Screenshot Binaural Simulation → EQ Parameters): Driver-to-Ear Interaction und Loudness Compensation müssen auf **Over/On-Ear** stehen (nicht In-Ear aus der KZ-Zeit); danach BRIR/SOFA neu erzeugen.
@@ -94,4 +94,4 @@ Fertig, wenn: Umkehr hinten mit Roving bestätigt oder widerlegt; mindestens ein
 - 2026-12-10: HANDOUT angelegt; #3 + #2 (PR #11), Testklänge (PR #13, #15), 7.1.6 + Kalibrier-Sync (PR #16); Issues #17, #19; #9 um Kalibrier-Prüfung erweitert
 - 2026-12-10 (später): PRs #18, #20, #21 (Ortungstest); drei Testläufe, Höhe kommt mit Kunstköpfen nicht an; Testplan HRTF-Auswahl
 - 2026-12-10 (abends): Height check compare, 2 Läufe: Seite sicher, vorne unklar, hinten Höhe umgekehrt; Roving + Azimut-Filter bei Sol
-- 2026-12-10 (spät): DT 900 Pro ohne ASH-Kopfhörerkorrektur bevorzugt → Kalibrierung neu/prüfen
+- 2026-12-10 (spät): DT 990 Pro (in ASH evtl. falsch DT 900 gewählt) ohne ASH-Kopfhörerkorrektur bevorzugt → Kalibrierung neu/prüfen
