@@ -62,6 +62,14 @@ Wichtige Stellen (Zeilen Stand 10.12. nach #16):
 - Kalibrierung bleibt der richtige Weg für vorne/Seite; Suche nach anderer HRTF v. a. für hinten (und vorne) relevant.
 - Mehrere Läufe hintereinander ermüden (Ausweichmuster) → max. 1–2 kurze Läufe pro Sitzung.
 
+## Kopfhörer & ASH-Korrektur (10.12.2026)
+- Kopfhörer: **Beyerdynamic DT 900 Pro** (offener Over-Ear). ASH: Headphone Target Curve = ASH Target, Compensate Headphone Roll-off an (nur Bass, +4 dB @ 20 Hz).
+- Mit ASH-Kopfhörerkorrektur (DT 900 Pro, Samples A–N/Average) klangen Höhen/Grillen deutlich abgeschnitten; auch mit „Smooth High Frequencies“ an gefällt Max **ohne Korrektur besser** → Entscheidung: vorerst ohne Kopfhörerkorrektur.
+- Folge: Die Kalibrierung (`ash-kalibrierung.json`) wurde **mit** Korrektur erstellt → ohne Korrektur neu kalibrieren oder prüfen (Decke/Ohrhöhe). Kalibrierung und Filmwiedergabe (ash-atmos, bisher „Korrektur an“) müssen dieselbe Einstellung nutzen.
+- Offen/optional: Height check – compare mit vs. ohne Korrektur (seitlich/vorne), um zu sehen, ob die Korrektur die Ortung beeinflusst; bei Gleichstand gilt der Geschmack.
+- Noch prüfen (Screenshot Binaural Simulation → EQ Parameters): Driver-to-Ear Interaction und Loudness Compensation müssen auf **Over/On-Ear** stehen (nicht In-Ear aus der KZ-Zeit); danach BRIR/SOFA neu erzeugen.
+- Letzte Kalibrierung (mit Korrektur, 12:31): Grundebene einheitlich −20° (gleichmäßiger Versatz), alle Decken 60°; Vergleich zur 11-Uhr-Kalibrierung: Streuung 5–10° zwischen Sitzungen → Mittelwert aus zwei Sitzungen belastbarer. Decke vorne/seitlich (70°/110°) liegt im gut gehörten Bereich; TRL/TRR (150°) im Bereich mit umgekehrter Höhe → gezielt prüfen.
+
 ## Testplan HRTF-Auswahl (nach Umbau #21, kurze Sitzungen, eine Frage pro Sitzung)
 1. **Kopfhörer-Korrektur:** `ash.sofa` (4128C) im Height check, einmal mit der jetzigen ASH-Einstellung „Headphone Compensation“, einmal mit „None“ (sonst nichts ändern). Optional zusätzlich Equalizer-APO-Korrektur an/aus. Klärt, ob die Korrektur die Höhenhinweise (4–16 kHz) verwischt.
 2. **Menschen-HRTFs:** In ASH Listener-Typ „Human Listener“, 4–6 verschiedene Listener mit sonst identischen Einstellungen exportieren; jeden einmal durch den Height check (~1,5 min), auf 2 Tage verteilt. Studie: für > 95 % der Personen gibt es in einer kleinen repräsentativen Auswahl mindestens einen gut passenden HRTF.
@@ -86,3 +94,4 @@ Fertig, wenn: Umkehr hinten mit Roving bestätigt oder widerlegt; mindestens ein
 - 2026-12-10: HANDOUT angelegt; #3 + #2 (PR #11), Testklänge (PR #13, #15), 7.1.6 + Kalibrier-Sync (PR #16); Issues #17, #19; #9 um Kalibrier-Prüfung erweitert
 - 2026-12-10 (später): PRs #18, #20, #21 (Ortungstest); drei Testläufe, Höhe kommt mit Kunstköpfen nicht an; Testplan HRTF-Auswahl
 - 2026-12-10 (abends): Height check compare, 2 Läufe: Seite sicher, vorne unklar, hinten Höhe umgekehrt; Roving + Azimut-Filter bei Sol
+- 2026-12-10 (spät): DT 900 Pro ohne ASH-Kopfhörerkorrektur bevorzugt → Kalibrierung neu/prüfen
