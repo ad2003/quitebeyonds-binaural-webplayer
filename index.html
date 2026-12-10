@@ -5423,6 +5423,10 @@ function _applyChannelGain(ch) {
   const nodes = audioState.channelNodes.get(ch);
   const gainNode = nodes?._gainNode || nodes?.gain;
   if (!gainNode) return;
+  if (_ku100DragChannels.has(ch) && !nodes.isKU100mode) {
+    _updateDragPannerGain(ch, nodes, audioState.ctx.currentTime);
+    return;
+  }
   const target = _getChannelTargetGain(ch);
   gainNode.gain.cancelScheduledValues(audioState.ctx.currentTime);
   gainNode.gain.setTargetAtTime(target, audioState.ctx.currentTime, 0.03);
@@ -6031,12 +6035,29 @@ function updatePlayingPannerPosition(ch) {
   // Use world position of speaker — Web Audio computes vector from listener to source
   const spk = speakerObjects[ch];
   if (!spk) return;
-  const t = getAudioContext().currentTime + 0.02;
+  const now = getAudioContext().currentTime;
+  const t = now + 0.02;
   nodes.panner.positionX.linearRampToValueAtTime(spk.position.x, t);
   nodes.panner.positionY.linearRampToValueAtTime(spk.position.y, t);
   nodes.panner.positionZ.linearRampToValueAtTime(spk.position.z, t);
   // Also sync listener position
   _syncWebAudioListener();
+  if (_ku100DragChannels.has(ch)) _updateDragPannerGain(ch, nodes, now);
+}
+
+function _dragPannerTargetGain(ch) {
+  const {az, el} = getSpeakerAnglesInHeadFrame(ch);
+  const sofaLevel = _sofaLevels.get(_ku100FindNearest(az, el));
+  const pannerLevel = _pannerLevel(ku100State.pannerLevels, az, el);
+  return _getChannelTargetGain(ch, false) * (sofaLevel ?? pannerLevel) / pannerLevel;
+}
+
+function _updateDragPannerGain(ch, nodes, now) {
+  const param = nodes._gainNode.gain;
+  // During the fade, update the target at the same time as the previous
+  // target event so the linear ramp to that point stays scheduled.
+  if (now > nodes.dragCrossfadeEnd) param.cancelScheduledValues(now);
+  param.setTargetAtTime(_dragPannerTargetGain(ch), Math.max(now, nodes.dragCrossfadeEnd), 0.03);
 }
 
 // Swap the KU100 convolver cleanly with a short crossfade — called only on drag-end
@@ -6217,10 +6238,9 @@ function _xfadeToPanner(ch) {
   if (resonanceState.enabled && resonanceState.sendBus) newGain.connect(resonanceState.sendBus);
 
   const oldGn = nodes._gainNode || nodes.gain;
-  const tgt = _getChannelTargetGain(ch, false);
   const matched = oldGn.gain.value * (sofaLevel ?? pannerLevel) /
     (pannerLevel * _distanceGain(ch));
-  _crossfadeSpatialGain(oldGn, newGain, matched, tgt, t);
+  _crossfadeSpatialGain(oldGn, newGain, matched, t);
 
   // Capture stale references BEFORE nodes are updated so the cleanup
   // setTimeout (35ms later) operates on the correct old nodes, not the new ones.
@@ -6236,19 +6256,19 @@ function _xfadeToPanner(ch) {
   nodes._gainNode = newGain; nodes.gain = newGain;
   nodes.panner = panner;
   nodes.isKU100mode = false;
+  nodes.dragCrossfadeEnd = t + XFADE_TIME;
+  _updateDragPannerGain(ch, nodes, t);
   _attachAnalyser(ch, newGain);
   return true;
 }
 
-// Match spatializer levels during the short crossfade, then restore native
-// direction-dependent playback gain over 200 ms.
-function _crossfadeSpatialGain(oldGain, newGain, matched, target, time) {
+// Match spatializer levels during the short crossfade.
+function _crossfadeSpatialGain(oldGain, newGain, matched, time) {
   oldGain.gain.cancelScheduledValues(time);
   oldGain.gain.setValueAtTime(oldGain.gain.value, time);
   oldGain.gain.linearRampToValueAtTime(0, time + XFADE_TIME);
   newGain.gain.setValueAtTime(0, time);
   newGain.gain.linearRampToValueAtTime(matched, time + XFADE_TIME);
-  newGain.gain.linearRampToValueAtTime(target, time + XFADE_TIME + 0.2);
 }
 
 // PannerNode→SOFA crossfade (keep existing source, swap panner for convolver)
@@ -6281,7 +6301,9 @@ function _xfadeToKU100(ch) {
   const matched = !nodes.isKU100mode && sofaLevel > 0
     ? oldGn.gain.value * _distanceGain(ch) * pannerLevel / sofaLevel
     : tgt;
-  _crossfadeSpatialGain(oldGn, newGain, matched, tgt, t);
+  _crossfadeSpatialGain(oldGn, newGain, matched, t);
+  // Smooth any residual mismatch when releasing before the panner has settled.
+  newGain.gain.setTargetAtTime(tgt, t + XFADE_TIME, 0.03);
 
   const oldPanner = nodes.panner;   // old PannerNode (Browser HRTF)
   setTimeout(() => {
