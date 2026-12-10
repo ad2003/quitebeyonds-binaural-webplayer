@@ -13762,10 +13762,11 @@ window.addEventListener('load', () => {
     <form method="dialog"><button>Close</button></form>
   </header>
   <section id="localSetup">
-    <p>Use headphones. Compare listeners first, calibrate on the one you choose, then check the calibration.</p>
+    <p>Use headphones. The playback level stays fixed during each test.</p>
     <label>Test <select id="localMode">
+      <option value="height-compare">Height check – compare</option>
+      <option value="height">Height check – absolute</option>
       <option value="compare">Compare listeners</option><option value="check">Check calibration</option>
-      <option value="height">Height check</option>
     </select></label>
     <label>Local SOFA files <input id="localSofas" type="file" accept=".sofa" multiple></label>
     <p id="localFileHelp">Select at least three SOFAs. Each listener gets 20 trials.</p>
@@ -13775,7 +13776,7 @@ window.addEventListener('load', () => {
       <p>Leave JSON empty to use the saved calibration.</p>
     </div>
     <label>Sound <select id="localSignal">
-      <option value="clap">Clap</option><option value="shaker">Shaker</option><option value="pulse">Pink-noise pulses</option>
+      <option value="shaker">Shaker</option><option value="clap">Clap</option><option value="pulse">Pink-noise pulses</option>
     </select></label>
     <label>Level <input type="range" id="localVolume" min="-40" max="-12" value="-22"></label>
     <p>Three practice trials show the actual answer. Space pauses, Backspace goes back, and Esc closes the test.</p>
@@ -13785,6 +13786,7 @@ window.addEventListener('load', () => {
     <div class="local-progress">
       <span id="localProgress" aria-live="polite"></span>
       <progress id="localProgressBar" aria-label="Trial progress"></progress>
+      <button id="localReference" title="Play the front ear-height reference (R)" hidden>Reference</button>
       <button id="localBack" title="Undo the last answer (Backspace)">Back</button>
     </div>
     <div id="localDirection">
@@ -13797,7 +13799,7 @@ window.addEventListener('load', () => {
     <p id="localFeedback" role="status" hidden></p>
   </section>
   <section id="localBreak" hidden>
-    <h3>Take a break</h3>
+    <h3>Take a short break</h3>
     <p id="localBreakCount"></p>
     <div class="local-actions">
       <button id="localContinue">Continue</button>
@@ -13831,7 +13833,7 @@ window.addEventListener('load', () => {
   const status = byId('localStatus'), breakView = byId('localBreak');
   const rounds = [];
   const activeSofaIds = new WeakMap();
-  let generation = 0, session = null, voice = null, feedbackTimer = null;
+  let generation = 0, session = null, voice = null, feedbackTimer = null, playbackTimer = null;
   const wrap = az => ((az % 360 + 540) % 360) - 180;
   const point = (az, el) => ({ az, el });
   const deg = Math.PI / 180;
@@ -13851,7 +13853,16 @@ window.addEventListener('load', () => {
   const categoryKeys = Object.keys(categoryNames);
   // Treat the small region around horizontal as ear height, including coarse-grid offsets.
   const elevationCategory = el => el > 10 ? 'above' : el < -10 ? 'below' : 'ear';
-  const choices = () => session.mode === 'height' ? heightChoices : elevations;
+  const pairChoices = [
+    {label:'Second was higher', order:'higher', key:'ArrowUp', hint:'↑'},
+    {label:'Second was lower', order:'lower', key:'ArrowDown', hint:'↓'},
+  ];
+  const pairInterval = 0.4;
+  const pairPeriod = 1.4;
+  const pairReadyAt = pairInterval + 0.03;
+  const absoluteBlockLength = 12;
+  const isHeightMode = mode => mode === 'height' || mode === 'height-compare';
+  const choices = () => session.mode === 'height-compare' ? pairChoices : session.mode === 'height' ? heightChoices : elevations;
   const directions = [
     [0,0], [15,0], [-15,0], [45,0], [-45,0], [90,0], [-90,0], [135,0], [-135,0],
     [165,0], [-165,0], [180,0], [0,30], [30,45], [-30,45], [75,60], [-75,60],
@@ -13882,10 +13893,14 @@ window.addEventListener('load', () => {
     byId('localCalibration').hidden = modeControl.value !== 'check';
     if (!compare && fileControl.files.length > 1) fileControl.value = '';
     fileControl.multiple = compare;
-    byId('localFileHelp').textContent = compare
-      ? 'Select at least three SOFAs. Each listener gets 20 trials.'
-      : 'Select one SOFA or leave empty to use the SOFA loaded in the player.' +
-        (modeControl.value === 'height' ? ' The height check has 24 trials.' : ' Each direction gets two trials per condition.');
+    const description = {
+      compare:'Select at least three SOFAs. Each listener gets 20 trials.',
+      check:'One SOFA, with two trials per direction and condition.',
+      height:'24 trials. Compare each sound with the front ear-height reference.',
+      'height-compare':'24 trials. Decide whether the second sound is higher or lower.',
+    };
+    byId('localFileHelp').textContent = description[modeControl.value] +
+      (compare ? '' : ' Choose one SOFA or use the SOFA already loaded in the player.');
   }
 
   function measuredTrial(listener, target, request, metadata = {}) {
@@ -13928,6 +13943,60 @@ window.addEventListener('load', () => {
       }))));
   }
 
+  const pairAngles = [0, 30, 60];
+  const pairSteps = [[0, 30], [30, 60], [0, 60]];
+  const azimuthGroups = ['Front', 'Side', 'Rear'];
+
+  function pairTrials(listener) {
+    // Choose both responses on one measured meridian per trial.
+    const meridians = new Map();
+    const sign = _sofaAzimuthSign(listener.entries);
+    for (const entry of listener.entries) {
+      const az = wrap(entry.az * sign);
+      if (!meridians.has(az)) meridians.set(az, []);
+      meridians.get(az).push(entry);
+    }
+    const usable = [...meridians].map(([az, entries]) => ({
+      az, entries:pairAngles.map(el => entries.reduce((best, entry) =>
+        Math.abs(entry.el - el) < Math.abs(best.el - el) ? entry : best)),
+    }));
+
+    function makePair(az, azimuthGroup, order) {
+      const indices = order.map(el => pairAngles.indexOf(el));
+      const inGroup = usable.filter(({az, entries}) => {
+        const angle = Math.abs(az);
+        return azimuthGroups[angle < 45 ? 0 : angle < 135 ? 1 : 2] === azimuthGroup &&
+          entries[indices[0]].el !== entries[indices[1]].el;
+      });
+      const meridian = inGroup.reduce((best, candidate) =>
+        !best || Math.abs(wrap(candidate.az - az)) < Math.abs(wrap(best.az - az)) ? candidate : best, null);
+      if (!meridian) throw new Error(`The SOFA has no ${azimuthGroup.toLowerCase()} direction with distinct measurements for ${order[0]}° and ${order[1]}° at the same azimuth.`);
+      const stimuli = order.map((el, i) => {
+        const ir = meridian.entries[indices[i]];
+        return {listener, ir, request:point(az, el), played:point(meridian.az, ir.el)};
+      });
+      return {listener, stimuli, azimuthGroup, step:Math.abs(order[1] - order[0]),
+        expected:order[1] > order[0] ? 'higher' : 'lower'};
+    }
+
+    const sides = shuffle([90, -90, 90, -90, 90, -90, 90, -90]);
+    // Each elevation pair occurs four times per order; each azimuth group has eight trials.
+    const trials = shuffle(pairSteps.flatMap((step, index) => [step, [...step].reverse()].flatMap(order =>
+      Array.from({length:4}, (_, i) => {
+        const group = (i + index) % 3;
+        return makePair([0, null, 180][group] ?? sides.pop(), azimuthGroups[group], order);
+      }))));
+    return {trials, practice:[makePair(0, 'Front', [0, 60]), makePair(90, 'Side', [60, 0]), makePair(180, 'Rear', [0, 30])]};
+  }
+
+  function pairBuffers(ctx, burst) {
+    return [0, pairInterval].map(delay => {
+      const buffer = ctx.createBuffer(1, Math.round(pairPeriod * ctx.sampleRate), ctx.sampleRate);
+      buffer.copyToChannel(burst.getChannelData(0), 0, Math.round(delay * ctx.sampleRate));
+      return buffer;
+    });
+  }
+
   function irRms(buffer) {
     return Math.sqrt((_irEnergy(buffer, 0) + _irEnergy(buffer, 1)) / 2);
   }
@@ -13963,6 +14032,11 @@ window.addEventListener('load', () => {
     byId('localBack').disabled = session.index === 0 && !session.feedback;
   }
 
+  function focusQuestion() {
+    if (isHeightMode(session.mode)) byId('localElevationPrompt').focus();
+    else canvas.focus();
+  }
+
   function showTrial() {
     resultsView.hidden = true;
     breakView.hidden = true;
@@ -13972,11 +14046,12 @@ window.addEventListener('load', () => {
     session.azimuth = null;
     session.cursor = null;
     session.offset = 0;
+    session.pairHeard = false;
+    session.referencePlaying = false;
     renderProgress();
     renderQuestions();
-    if (session.mode === 'height') byId('localElevationPrompt').focus();
-    else canvas.focus();
-    if (!session.paused) playTrial();
+    focusQuestion();
+    if (!session.paused) startCurrentAudio();
   }
 
   byId('localStart').onclick = async () => {
@@ -14014,15 +14089,17 @@ window.addEventListener('load', () => {
         if (!activeSofaIds.has(entries)) activeSofaIds.set(entries, Symbol(fileName));
         listeners.push({ id:1, name:fileName, entries, key:activeSofaIds.get(entries) });
       }
-      const trials = choosing ? interleave(listeners.map(listener => directions.map(([az, el]) =>
+      const paired = mode === 'height-compare' ? pairTrials(listeners[0]) : null;
+      const trials = paired ? paired.trials : choosing ? interleave(listeners.map(listener => directions.map(([az, el]) =>
         measuredTrial(listener, point(az, el), point(az, el)))))
         : mode === 'height' ? heightTrials(listeners[0]) : calibrationTrials(listeners[0], layout, calibration);
       const practiceDirections = mode === 'height' ? [[0, 0], [90, 30], [180, 60]] : [[-55, 0], [70, 55], [145, 25]];
-      const practice = practiceDirections.map(([az, el]) => {
+      const practice = paired?.practice || practiceDirections.map(([az, el]) => {
         const target = point(az, el);
         return measuredTrial(listeners[0], target, target);
       });
-      matchListeners(listeners, [...trials, ...practice]);
+      const reference = mode === 'height' ? measuredTrial(listeners[0], point(0, 0), point(0, 0)) : null;
+      matchListeners(listeners, [...trials, ...practice].flatMap(trial => trial.stimuli || [trial]).concat(reference || []));
       const selector = byId('localSignal');
       const signal = selector.value === 'pulse'
         ? pinkNoiseBuffer(ctx, true, 1, 1)
@@ -14031,7 +14108,8 @@ window.addEventListener('load', () => {
       stopAllAudio();
       calClose();
       session = { mode, layout, ctx, signal, signalName:selector.selectedOptions[0].textContent,
-        level:Number(byId('localVolume').value), listeners, trials, practice, index:0, answers:[], paused:false, breaks:new Set() };
+        level:Number(byId('localVolume').value), listeners, trials, practice, index:0, answers:[], paused:false, breaks:new Set(),
+        pair:paired ? pairBuffers(ctx, signal) : null, reference, referenceStarts:new Set(), referencePlays:[] };
       setup.hidden = true;
       buildElevationButtons();
       showTrial();
@@ -14043,35 +14121,92 @@ window.addEventListener('load', () => {
   };
 
   function stopVoice() {
+    clearTimeout(playbackTimer);
     if (!voice) return;
-    const { source, convolver, gain, started } = voice;
+    const { nodes, gain, started, duration, loop } = voice;
     voice = null;
     const now = session.ctx.currentTime;
-    session.offset = (session.offset + Math.max(0, now - started)) % session.signal.duration;
+    const elapsed = session.offset + Math.max(0, now - started);
+    session.offset = loop ? elapsed % duration : Math.min(elapsed, duration);
     gain.gain.setTargetAtTime(0, now, .003);
-    source.onended = () => {
-      source.disconnect();
-      convolver.disconnect();
-      gain.disconnect();
-    };
-    source.stop(now + .02);
+    let pending = nodes.length;
+    for (const {source, convolver} of nodes) {
+      source.onended = () => {
+        source.disconnect();
+        convolver.disconnect();
+        if (--pending === 0) gain.disconnect();
+      };
+      source.stop(now + .02);
+    }
+  }
+
+  function playStimuli(stimuli, buffers, loop) {
+    const {ctx, level, offset} = session;
+    const gain = ctx.createGain();
+    gain.gain.value = stimuli[0].listener.gain * Math.pow(10, level / 20);
+    gain.connect(ctx.destination);
+    const nodes = stimuli.map(({ir}, i) => {
+      const source = ctx.createBufferSource(), convolver = ctx.createConvolver();
+      source.buffer = buffers[i];
+      source.loop = loop;
+      convolver.normalize = false;
+      convolver.buffer = ir.buf;
+      source.connect(convolver).connect(gain);
+      return {source, convolver};
+    });
+    const started = ctx.currentTime;
+    voice = {nodes, gain, started, duration:buffers[0].duration, loop};
+    for (const {source} of nodes) source.start(started, offset);
   }
 
   function playTrial() {
-    const {ctx, signal, level, offset} = session;
     const trial = activeTrial();
-    const source = ctx.createBufferSource();
-    const convolver = ctx.createConvolver();
-    const gain = ctx.createGain();
-    source.buffer = signal;
-    source.loop = true;
-    convolver.normalize = false;
-    convolver.buffer = trial.ir.buf;
-    gain.gain.value = trial.listener.gain * Math.pow(10, level / 20);
-    source.connect(convolver).connect(gain).connect(ctx.destination);
-    voice = { source, convolver, gain, started:ctx.currentTime };
-    source.start(0, offset);
+    playStimuli(trial.stimuli || [trial], session.pair || [session.signal], true);
+    if (session.pair && !session.pairHeard) {
+      playbackTimer = setTimeout(() => {
+        session.pairHeard = true;
+        renderQuestions();
+      }, Math.max(0, pairReadyAt - session.offset) * 1000);
+    }
   }
+
+  function playReference(kind) {
+    if (!session?.reference || trialView.hidden || session.paused || session.feedback || session.referencePlaying) return;
+    stopVoice();
+    session.offset = 0;
+    session.referencePlaying = kind;
+    session.referencePlays.push({kind, phase:isPractice() ? 'practice' : 'test',
+      trial:isPractice() ? session.index + 1 : session.answers.length + 1});
+    resumeReference();
+    renderQuestions();
+    focusQuestion();
+  }
+
+  function resumeReference() {
+    playStimuli([session.reference], [session.signal], false);
+    playbackTimer = setTimeout(() => {
+      stopVoice();
+      if (session.referencePlaying === 'automatic') session.referenceStarts.add(session.index);
+      session.referencePlaying = false;
+      session.offset = 0;
+      playTrial();
+      renderQuestions();
+    }, Math.max(0, session.signal.duration - session.offset) * 1000);
+  }
+
+  function startCurrentAudio() {
+    if (session.referencePlaying) {
+      resumeReference();
+      return;
+    }
+    const index = session.index - session.practice.length;
+    const blockStart = session.index === 0 || (index >= 0 && index % absoluteBlockLength === 0);
+    if (session.reference && blockStart && !session.referenceStarts.has(session.index)) {
+      playReference('automatic');
+    } else playTrial();
+  }
+
+  byId('localReference').onclick = () => playReference('requested');
 
   const canvas = byId('localMap');
   const elevationButtons = byId('localElevation');
@@ -14103,18 +14238,26 @@ window.addEventListener('load', () => {
   }
 
   function renderQuestions() {
-    const height = session.mode === 'height';
+    const height = isHeightMode(session.mode);
     byId('localDirection').hidden = height;
-    byId('localElevationPrompt').textContent = height ? 'Where did you hear it?' : '2. Choose the height';
+    byId('localElevationPrompt').textContent = session.pair ? 'Was the second sound higher or lower?'
+      : height ? 'Where did you hear it?' : '2. Choose the height';
+    const referenceButton = byId('localReference');
+    referenceButton.hidden = session.mode !== 'height';
+    referenceButton.disabled = session.paused || !!session.feedback || session.referencePlaying;
     if (!height) drawCircle();
-    const disabled = session.paused || !!session.feedback || (!height && session.azimuth === null);
+    const disabled = session.paused || !!session.feedback || session.referencePlaying ||
+      (session.pair && !session.pairHeard) || (!height && session.azimuth === null);
     for (const [index, button] of [...elevationButtons.children].entries()) {
       button.disabled = disabled;
       button.setAttribute('aria-pressed', String(session.feedback?.choice === index));
     }
     const message = byId('localFeedback');
-    message.hidden = !session.feedback || !isPractice();
-    if (!message.hidden) message.textContent = 'Actual height: ' + categoryNames[elevationCategory(activeTrial().played.el)];
+    message.hidden = !session.referencePlaying && (!session.feedback || !isPractice());
+    if (session.referencePlaying) message.textContent = 'This is ear height, front.';
+    else if (!message.hidden) message.textContent = session.pair
+      ? 'The second sound was ' + activeTrial().expected + '.'
+      : 'Actual height: ' + categoryNames[elevationCategory(activeTrial().played.el)];
   }
 
   function buildElevationButtons() {
@@ -14193,12 +14336,12 @@ window.addEventListener('load', () => {
       spearman:denominator ? cross / denominator : null };
   }
 
-  function binomialPValue(correct, trials) {
-    let mass = Math.pow(2 / 3, trials);
+  function binomialPValue(correct, trials, chance) {
+    let mass = Math.pow(1 - chance, trials);
     let tail = 0;
     for (let k = 0; k <= trials; k++) {
       if (k >= correct) tail += mass;
-      mass *= (trials - k) / (k + 1) * 0.5;
+      mass *= (trials - k) / (k + 1) * chance / (1 - chance);
     }
     return Math.min(1, tail);
   }
@@ -14218,13 +14361,15 @@ window.addEventListener('load', () => {
 
   function answer(choice) {
     if (!session || trialView.hidden || session.paused || session.feedback || !voice) return;
-    if (session.mode !== 'height' && session.azimuth === null) return;
+    if (session.referencePlaying || (session.pair && !session.pairHeard)) return;
+    if (!isHeightMode(session.mode) && session.azimuth === null) return;
     const selected = choices()[choice];
     if (!selected) return;
     stopVoice();
     session.feedback = { choice, remaining:isPractice() ? 1000 : 300 };
     renderProgress();
     renderQuestions();
+    focusQuestion();
     scheduleAdvance();
   }
 
@@ -14233,7 +14378,12 @@ window.addEventListener('load', () => {
     feedback.deadline = performance.now() + feedback.remaining;
     feedbackTimer = setTimeout(() => {
       feedbackTimer = null;
-      if (!isPractice()) {
+      if (!isPractice() && session.pair) {
+        const {listener, azimuthGroup, stimuli, step, expected} = activeTrial();
+        const response = choices()[feedback.choice].order;
+        session.answers.push({listenerId:listener.id, azimuthGroup, step, expected, response, correct:response === expected,
+          stimuli:stimuli.map(({request, played}) => ({request, played}))});
+      } else if (!isPractice()) {
         const {listener, target, played, request, channel, condition, repetition} = activeTrial();
         const {choice} = feedback;
         const selected = choices()[choice];
@@ -14247,7 +14397,7 @@ window.addEventListener('load', () => {
       }
       session.index++;
       if (session.index === session.practice.length + session.trials.length) showResults();
-      else if (session.mode !== 'height' && session.answers.length && session.answers.length % 20 === 0 &&
+      else if (!isHeightMode(session.mode) && session.answers.length && session.answers.length % 20 === 0 &&
           !session.breaks.has(session.answers.length)) showBreak();
       else showTrial();
     }, feedback.remaining);
@@ -14281,9 +14431,10 @@ window.addEventListener('load', () => {
         session.feedback.remaining = Math.max(0, session.feedback.deadline - performance.now());
       }
     } else if (session.feedback) scheduleAdvance();
-    else playTrial();
+    else startCurrentAudio();
     renderProgress();
     renderQuestions();
+    if (session.paused) focusQuestion();
   }
 
   function back() {
@@ -14336,11 +14487,51 @@ window.addEventListener('load', () => {
         ...categoryKeys.map(answered => elevation.confusion[expected][answered])]), container);
   }
 
+  function chanceResult(correct, trials, chance) {
+    const pValue = binomialPValue(correct, trials, chance);
+    let significanceThreshold = 0;
+    while (binomialPValue(significanceThreshold, trials, chance) >= .05) significanceThreshold++;
+    return {chance, pValue, aboveChance:pValue < .05, significanceThreshold};
+  }
+
+  function chanceSummary(correct, trials, {chance, pValue, aboveChance, significanceThreshold}) {
+    const guessing = Math.round(chance * 100);
+    const p = pValue < .001 ? '< 0.001' : '= ' + pValue.toFixed(3);
+    return `${correct} / ${trials} correct (${percent(correct / trials)}). ` +
+      `${aboveChance ? 'Above chance' : 'No clear evidence of above-chance performance'} against ${guessing}% uniform guessing ` +
+      `(one-sided binomial p ${p}). At least ${significanceThreshold} / ${trials} correct is needed for p < 0.05.`;
+  }
+
+  function pairResults(result, listener, answers) {
+    function accuracy(group) {
+      const correct = group.filter(answer => answer.correct).length;
+      return {correct, trials:group.length, accuracy:correct / group.length};
+    }
+    const overall = accuracy(answers);
+    result.listener = {id:listener.id, name:listener.name};
+    result.onsetIntervalSeconds = pairInterval;
+    result.overall = {...overall, ...chanceResult(overall.correct, overall.trials, .5)};
+    result.byElevationStep = [30, 60].map(step => ({step, ...accuracy(answers.filter(a => a.step === step))}));
+    result.byAzimuth = azimuthGroups.map(azimuth => ({azimuth, ...accuracy(answers.filter(a => a.azimuthGroup === azimuth))}));
+    const rows = [
+      ...result.byElevationStep.map(row => [`${row.step}° step`, row]),
+      ...result.byAzimuth.map(row => [row.azimuth, row]),
+    ];
+    renderTable(['Group', 'Correct / trials', 'Accuracy'], rows.map(([label, row]) =>
+      [label, `${row.correct} / ${row.trials}`, percent(row.accuracy)]));
+    byId('localSummary').textContent = chanceSummary(overall.correct, overall.trials, result.overall);
+  }
+
   function heightResults(result, listener, answers) {
     const elevation = elevationMetrics(answers);
-    const pValue = binomialPValue(elevation.correct, answers.length);
     result.listener = {id:listener.id, name:listener.name};
-    result.overall = {trials:answers.length, ...elevation, chance:1/3, pValue, aboveChance:pValue < .05};
+    result.overall = {trials:answers.length, ...elevation, ...chanceResult(elevation.correct, answers.length, 1/3)};
+    result.reference = {
+      blockLength:absoluteBlockLength, total:session.referencePlays.length,
+      automatic:session.referencePlays.filter(play => play.kind === 'automatic').length,
+      requested:session.referencePlays.filter(play => play.kind === 'requested').length,
+      plays:[...session.referencePlays],
+    };
     result.byElevation = [0, 30, 60].map(target => {
       const group = answers.filter(a => a.target.el === target);
       return {target, trials:group.length, ...elevationMetrics(group)};
@@ -14349,10 +14540,10 @@ window.addEventListener('load', () => {
       [degrees(row.target), `${row.correct} / ${row.trials}`, percent(row.accuracy)]));
     renderConfusion('Elevation confusion table', elevation);
     byId('localConfusions').firstElementChild.open = true;
-    byId('localSummary').textContent = `${elevation.correct} / ${answers.length} correct (${percent(elevation.accuracy)}). ` +
-      `${pValue < .05 ? 'Above chance' : 'No clear evidence of above-chance performance'} against 33% uniform guessing ` +
-      `(one-sided binomial p ${pValue < .001 ? '< 0.001' : '= ' + pValue.toFixed(3)}). Spearman ρ: ${rho(elevation.spearman)}.`;
-    byId('localSpread').textContent = 'Targets are at ear height or above. Played elevations within ±10° count as ear height. The chance benchmark assumes equally likely guesses across all three buttons.';
+    byId('localSummary').textContent = chanceSummary(elevation.correct, answers.length, result.overall) +
+      ` Spearman ρ: ${rho(elevation.spearman)}.`;
+    byId('localSpread').textContent = `Reference played ${result.reference.total} times (${result.reference.requested} on request). ` +
+      'Targets are at ear height or above. Played elevations within ±10° count as ear height.';
   }
 
   function showResults() {
@@ -14365,7 +14556,9 @@ window.addEventListener('load', () => {
     const spreadView = byId('localSpread');
     spreadView.textContent = '';
     byId('localConfusions').replaceChildren();
-    if (mode === 'height') {
+    if (mode === 'height-compare') {
+      pairResults(result, listeners[0], answers);
+    } else if (mode === 'height') {
       heightResults(result, listeners[0], answers);
     } else if (mode === 'compare') {
       result.angularMetricsApproximate = true;
@@ -14427,7 +14620,11 @@ window.addEventListener('load', () => {
     const direction = ({az, el}) => `${degrees(az)} / ${degrees(el)}`;
     const names = new Map(listeners.map(({id, name}) => [id, name]));
     byId('localDetails').open = false;
-    renderTable(['Trial', mode === 'check' ? 'Channel / condition' : 'SOFA',
+    if (mode === 'height-compare') {
+      renderTable(['Trial', 'Azimuth group', 'First SOFA point', 'Second SOFA point', 'Answer', 'Correct'],
+        answers.map((answer, index) => [index + 1, answer.azimuthGroup, ...answer.stimuli.map(s => direction(s.played)),
+          answer.response, answer.correct ? 'Yes' : 'No']), byId('localDirections'));
+    } else renderTable(['Trial', mode === 'check' ? 'Channel / condition' : 'SOFA',
       'Target', 'Requested', 'SOFA point', mode === 'height' ? 'Heard height' : 'Heard direction / height'], answers.map((answer, index) => [
       index + 1,
       mode !== 'check' ? names.get(answer.listenerId)
@@ -14469,8 +14666,13 @@ window.addEventListener('load', () => {
       return;
     }
     if (trialView.hidden || session.paused || session.feedback) return;
-    if (session.mode === 'height') {
-      const choice = heightChoices.findIndex(option => option.key === event.key);
+    if (event.key.toLowerCase() === 'r' && session.reference) {
+      event.preventDefault();
+      if (!event.repeat) playReference('requested');
+      return;
+    }
+    if (isHeightMode(session.mode)) {
+      const choice = choices().findIndex(option => option.key === event.key);
       if (choice >= 0) { event.preventDefault(); if (!event.repeat) answer(choice); }
     } else if (/^[1-5]$/.test(event.key)) {
       event.preventDefault();
