@@ -1181,14 +1181,11 @@
             KU100: OFF
           </button>
         </div>
-        <button onclick="calOpen()"
-          style="width:100%;margin-top:4px;background:transparent;border:1px solid var(--accent);
-          border-radius:3px;color:var(--accent);font-family:'Space Mono',monospace;
-          font-size:0.56rem;padding:4px 6px;cursor:pointer;transition:all .15s;"
+        <button class="localization-launcher" onclick="calOpen()"
           title="Adjust speaker directions by ear and export the calibration for ash-atmos">
           🎯 Calibrate (ash-atmos)
         </button>
-        <button class="ch-btn" style="width:100%;margin-top:4px" onclick="document.getElementById('localizationTest').showModal()">Localization test</button>
+        <button class="localization-launcher" onclick="document.getElementById('localizationTest').showModal()">Localization test</button>
         <input type="file" id="ku100SofaInput" accept=".sofa" style="display:none" onchange="loadKU100SOFA(this)">
         <div id="ku100Progress" style="display:none;margin-top:5px;">
           <div style="background:rgba(255,255,255,0.05);border-radius:2px;height:3px;overflow:hidden;">
@@ -9892,7 +9889,7 @@ function loadCustomSound(input) {
   reader.readAsArrayBuffer(file);
 }
 
-function pinkNoiseBuffer(ctx, pulse = false, duration = 2) {
+function pinkNoiseBuffer(ctx, pulse = false, duration = 2, bursts = 3) {
   const sr = ctx.sampleRate, len = Math.floor(sr * duration), buf = ctx.createBuffer(1, len, sr), d = buf.getChannelData(0);
   let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
   for (let i = 0; i < len; i++) {
@@ -9900,9 +9897,9 @@ function pinkNoiseBuffer(ctx, pulse = false, duration = 2) {
     b0 = 0.99886 * b0 + w * 0.0555179; b1 = 0.99332 * b1 + w * 0.0750759; b2 = 0.96900 * b2 + w * 0.1538520;
     b3 = 0.86650 * b3 + w * 0.3104856; b4 = 0.55000 * b4 + w * 0.5329522; b5 = -0.7616 * b5 - w * 0.0168980;
     let v = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362) * 0.11; b6 = w * 0.115926;
-    if (pulse) { // 3 x 220 ms bursts, 130 ms gaps, then pause
+    if (pulse) { // 220 ms bursts with 130 ms gaps
       const t = i / sr, k = Math.floor(t / 0.35), p = t - k * 0.35;
-      const on = k < 3 && p < 0.22; const fade = Math.min(p / 0.01, (0.22 - p) / 0.01, 1);
+      const on = k < bursts && p < 0.22; const fade = Math.min(p / 0.01, (0.22 - p) / 0.01, 1);
       v *= on ? Math.max(0, fade) : 0;
     }
     d[i] = v;
@@ -9933,9 +9930,9 @@ function matchSignalLevel(buffer, targetRms) {
   return true;
 }
 
-function transientBuffer(ctx, kind) {
+function transientBuffer(ctx, kind, duration = 2, beats = 3) {
   const sr = ctx.sampleRate;
-  const buffer = ctx.createBuffer(1, Math.round(sr * 2), sr);
+  const buffer = ctx.createBuffer(1, Math.round(sr * duration), sr);
   const samples = buffer.getChannelData(0);
   const noise = () => Math.random() * 2 - 1;
   const addBurst = (onset, duration, sample) => {
@@ -9948,7 +9945,7 @@ function transientBuffer(ctx, kind) {
   const bodyHigh = filter(3000), bodyLow = filter(1000), shakerLow = filter(4000);
   const partials = [3083, 4327, 5911, 7429, 10133, 11881].filter(hz => hz < sr * 0.48);
 
-  for (let beat = 0; beat < 3; beat++) {
+  for (let beat = 0; beat < beats; beat++) {
     const onset = 0.02 + beat * 0.35;
     if (kind === 'clap') {
       for (const offset of [0, 0.006, 0.014]) {
@@ -13731,6 +13728,9 @@ window.addEventListener('load', () => {
 </script>
 
 <style>
+  .localization-launcher { width:100%; margin-top:4px; background:transparent; border:1px solid var(--accent);
+    border-radius:3px; color:var(--accent); font-family:'Space Mono',monospace; font-size:.56rem;
+    padding:4px 6px; cursor:pointer; transition:all .15s; }
   #localizationTest { width: min(760px, calc(100% - 32px)); max-height: 90vh; margin: auto;
     padding: 20px; background: var(--bg-panel); color: var(--text); border: 1px solid var(--border); border-radius: 8px; }
   #localizationTest::backdrop { background: #000a; }
@@ -13742,14 +13742,19 @@ window.addEventListener('load', () => {
   #localizationTest button, #localizationTest select { padding: 5px 8px; border: 1px solid var(--border); border-radius: 4px;
     background: var(--bg-card); color: var(--text); }
   #localizationTest button:disabled { opacity: .5; }
-  #localizationTest canvas { display: block; max-width: 100%; cursor: crosshair; background: #0f172a; border-radius: 6px; }
+  #localizationTest canvas { display: block; width: min(100%, 440px); height: auto; margin-inline: auto;
+    cursor: crosshair; background: #0f172a; border-radius: 6px; touch-action: manipulation; }
+  #localizationTest canvas:focus-visible { outline: 2px solid var(--accent); }
+  #localizationTest .local-progress { display: flex; align-items: center; gap: 8px; }
+  #localizationTest progress { flex: 1; min-width: 0; height: 5px; accent-color: var(--accent); }
+  #localizationTest #localStatus:empty { display: none; }
   #localizationTest .local-table { max-width: 100%; overflow-x: auto; }
   #localizationTest table { border-collapse: collapse; font-size: .8rem; }
   #localizationTest td, #localizationTest th { padding: 6px; text-align: left; border-bottom: 1px solid var(--border); }
   #localizationTest label { display: block; }
 </style>
 <dialog id="localizationTest" aria-labelledby="localizationTitle">
-  <header>
+  <header id="localHeader">
     <h2 id="localizationTitle">Localization test</h2>
     <form method="dialog"><button>Close</button></form>
   </header>
@@ -13765,21 +13770,22 @@ window.addEventListener('load', () => {
       <label>Calibration JSON <input id="localCalibrationFile" type="file" accept=".json,application/json"></label>
       <p>Leave JSON empty to use the saved calibration.</p>
     </div>
+    <label>Sound <select id="localSignal">
+      <option value="clap">Clap</option><option value="shaker">Shaker</option><option value="pulse">Pink-noise pulses</option>
+    </select></label>
+    <label>Level <input type="range" id="localVolume" min="-40" max="-12" value="-22"></label>
+    <p>Click where you hear the sound. The center is overhead, and the marked ring is ear height.
+      Three practice trials show the actual direction after each answer. Press Space to pause, Backspace to go back, or Esc to close.</p>
     <button id="localStart">Start test</button>
   </section>
   <section id="localTrial" hidden>
-    <p id="localProgress"></p>
-    <div class="local-actions">
-      <button id="localPlay">Play sound</button>
-      <label>Level <input type="range" id="localVolume" min="-40" max="-12" value="-22"></label>
+    <div class="local-progress">
+      <span id="localProgress" aria-live="polite"></span>
+      <progress id="localProgressBar" aria-label="Trial progress"></progress>
+      <button id="localBack" title="Undo the last answer (Backspace)">Back</button>
     </div>
-    <p>Mark where you heard the sound. Up on the map is straight ahead.</p>
-    <canvas id="localMap" width="240" height="240" aria-hidden="true"></canvas>
-    <label>Azimuth <input type="range" id="localAz" min="-180" max="180" value="0" aria-describedby="localAzValue">
-      <output id="localAzValue" for="localAz"></output></label>
-    <label>Elevation <input type="range" id="localEl" min="-90" max="90" value="0" aria-describedby="localElValue">
-      <output id="localElValue" for="localEl"></output></label>
-    <button id="localAnswer" disabled>Submit direction</button>
+    <canvas id="localMap" width="440" height="440" tabindex="0"
+      aria-label="Direction dome. Click to answer, or use arrow keys and Enter."></canvas>
   </section>
   <section id="localResults" hidden>
     <p id="localSummary"></p>
@@ -13792,6 +13798,7 @@ window.addEventListener('load', () => {
     <div class="local-actions">
       <button id="localExport">Export results</button>
       <button id="localRepeat">Run another test</button>
+      <button id="localResultBack" title="Undo the last answer (Backspace)">Back</button>
     </div>
   </section>
   <p id="localStatus" role="status"></p>
@@ -13806,7 +13813,7 @@ window.addEventListener('load', () => {
   const status = byId('localStatus');
   const rounds = [];
   const activeSofaIds = new WeakMap();
-  let generation = 0, session = null, voice = null;
+  let generation = 0, session = null, voice = null, feedbackTimer = null;
   const wrap = az => ((az % 360 + 540) % 360) - 180;
   const point = (az, el) => ({ az, el });
   const deg = Math.PI / 180;
@@ -13897,15 +13904,29 @@ window.addEventListener('load', () => {
     for (const listener of listeners) listener.gain *= Math.min(1, 1 / maxLevel);
   }
 
+  const activeTrial = () => session.practice[session.index] || session.trials[session.index - session.practice.length];
+  const isPractice = () => session.index < session.practice.length;
+
+  function renderProgress() {
+    const current = isPractice() ? session.index + 1 : session.index - session.practice.length + 1;
+    const total = isPractice() ? session.practice.length : session.trials.length;
+    byId('localProgress').textContent = `${isPractice() ? 'Practice' : 'Trial'} ${current} / ${total}${session.paused ? ' · Paused' : ''}`;
+    byId('localProgressBar').max = total;
+    byId('localProgressBar').value = current;
+    byId('localBack').disabled = session.index === 0 && !session.feedback;
+  }
+
   function showTrial() {
-    byId('localProgress').textContent = `Trial ${session.answers.length + 1} of ${session.trials.length}`;
-    byId('localPlay').disabled = false;
-    byId('localAnswer').disabled = true;
-    byId('localAz').value = 0;
-    byId('localEl').value = 0;
-    status.textContent = '';
-    drawAnswer();
-    byId('localPlay').focus();
+    resultsView.hidden = true;
+    trialView.hidden = false;
+    byId('localHeader').hidden = true;
+    session.feedback = null;
+    session.cursor = null;
+    session.offset = 0;
+    renderProgress();
+    drawDome();
+    canvas.focus();
+    if (!session.paused) playTrial();
   }
 
   byId('localStart').onclick = async () => {
@@ -13946,12 +13967,21 @@ window.addEventListener('load', () => {
       const trials = choosing ? interleave(listeners.map(listener => directions.map(([az, el]) =>
         measuredTrial(listener, point(az, el), point(az, el)))))
         : calibrationTrials(listeners[0], layout, calibration);
-      matchListeners(listeners, trials);
+      const practice = [[-55, 0], [70, 55], [145, 25]].map(([az, el]) => {
+        const target = point(az, el);
+        return measuredTrial(listeners[0], target, target);
+      });
+      matchListeners(listeners, [...trials, ...practice]);
+      const selector = byId('localSignal');
+      const signal = selector.value === 'pulse'
+        ? pinkNoiseBuffer(ctx, true, 1, 1)
+        : transientBuffer(ctx, selector.value, 1, 1);
+      matchSignalLevel(signal, pulseReference(ctx).rms);
       stopAllAudio();
       calClose();
-      session = { mode, layout, ctx, signal:pinkNoiseBuffer(ctx, true), listeners, trials, answers:[] };
+      session = { mode, layout, ctx, signal, signalName:selector.selectedOptions[0].textContent,
+        level:Number(byId('localVolume').value), listeners, trials, practice, index:0, answers:[], paused:false };
       setup.hidden = true;
-      trialView.hidden = false;
       showTrial();
     } catch (err) {
       if (token === generation) status.textContent = err.message;
@@ -13962,67 +13992,91 @@ window.addEventListener('load', () => {
 
   function stopVoice() {
     if (!voice) return;
-    const { source, convolver, gain } = voice;
+    const { source, convolver, gain, started } = voice;
     voice = null;
-    source.onended = null;
-    try { source.stop(); } catch (_) {}
-    source.disconnect();
-    convolver.disconnect();
-    gain.disconnect();
+    const now = session.ctx.currentTime;
+    session.offset = (session.offset + Math.max(0, now - started)) % session.signal.duration;
+    gain.gain.setTargetAtTime(0, now, .003);
+    source.onended = () => {
+      source.disconnect();
+      convolver.disconnect();
+      gain.disconnect();
+    };
+    source.stop(now + .02);
   }
 
-  byId('localPlay').onclick = () => {
-    if (!session || voice) return;
-    const { ctx, signal, trials, answers } = session;
-    const trial = trials[answers.length];
+  function playTrial() {
+    const {ctx, signal, level, offset} = session;
+    const trial = activeTrial();
     const source = ctx.createBufferSource();
     const convolver = ctx.createConvolver();
     const gain = ctx.createGain();
-    // Leave time for the response tail before accepting an answer.
-    source.buffer = ctx.createBuffer(1, signal.length + trial.ir.buf.length, ctx.sampleRate);
-    source.buffer.copyToChannel(signal.getChannelData(0), 0);
+    source.buffer = signal;
+    source.loop = true;
     convolver.normalize = false;
     convolver.buffer = trial.ir.buf;
-    const volume = byId('localVolume');
-    gain.gain.value = trial.listener.gain * Math.pow(10, Number(volume.value) / 20);
-    volume.disabled = true;
+    gain.gain.value = trial.listener.gain * Math.pow(10, level / 20);
     source.connect(convolver).connect(gain).connect(ctx.destination);
-    voice = { source, convolver, gain };
-    byId('localPlay').disabled = true;
-    source.onended = () => {
-      stopVoice();
-      byId('localAnswer').disabled = false;
-      byId('localAz').focus();
-    };
-    source.start();
-  };
+    voice = { source, convolver, gain, started:ctx.currentTime };
+    source.start(0, offset);
+  }
 
   const canvas = byId('localMap');
-  function drawAnswer() {
-    const az = Number(byId('localAz').value), el = Number(byId('localEl').value);
-    byId('localAzValue').textContent = az === 0 ? 'Front' : Math.abs(az) === 180 ? 'Rear' : `${Math.abs(az)}° ${az > 0 ? 'left' : 'right'}`;
-    byId('localElValue').textContent = el === 0 ? 'Ear height' : `${Math.abs(el)}° ${el > 0 ? 'up' : 'down'}`;
-    const g = canvas.getContext('2d'), middle = canvas.width / 2, radius = 88;
-    g.clearRect(0, 0, canvas.width, canvas.height);
-    g.strokeStyle = '#94a3b8';
-    g.beginPath(); g.arc(middle, middle, radius, 0, Math.PI * 2); g.stroke();
-    g.fillStyle = '#e2e8f0'; g.font = '13px sans-serif'; g.textAlign = 'center';
-    g.fillText('Front', middle, 23); g.fillText('Rear', middle, 223);
-    g.fillText('L', 18, middle + 4); g.fillText('R', 222, middle + 4);
-    g.fillStyle = '#22d3ee'; g.beginPath();
-    g.arc(middle - radius * Math.sin(az * deg), middle - radius * Math.cos(az * deg), 6, 0, Math.PI * 2);
-    g.fill();
+  const center = canvas.width / 2;
+  const domeRadius = 171;
+  const scale = domeRadius / 120;
+  function marker(g, direction, color, size) {
+    const radius = (90 - Math.max(-30, Math.min(90, direction.el))) * scale;
+    const az = direction.az * deg;
+    const x = center - radius * Math.sin(az), y = center - radius * Math.cos(az);
+    g.beginPath(); g.arc(x, y, size, 0, 2 * Math.PI);
+    g.fillStyle = color; g.fill();
+    g.strokeStyle = '#0f172a'; g.lineWidth = 2; g.stroke();
   }
+
+  function drawDome() {
+    const g = canvas.getContext('2d');
+    g.clearRect(0, 0, canvas.width, canvas.height);
+    const rings = [[60, '60°'], [30, '30°'], [0, 'Ear height · 0°'], [-30, '−30°']];
+    g.font = '13px sans-serif';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    for (const [elevation, label] of rings) {
+      const radius = (90 - elevation) * scale;
+      g.beginPath(); g.arc(center, center, radius, 0, 2 * Math.PI);
+      g.lineWidth = elevation === 0 ? 2 : 1;
+      g.strokeStyle = elevation === 0 ? '#fbbf24' : '#64748b'; g.stroke();
+      const x = center + radius * Math.SQRT1_2, y = center - radius * Math.SQRT1_2;
+      g.strokeStyle = '#0f172a'; g.lineWidth = 5; g.strokeText(label, x, y);
+      g.fillStyle = elevation === 0 ? '#fde68a' : '#cbd5e1'; g.fillText(label, x, y);
+    }
+    g.font = '600 14px sans-serif';
+    g.fillStyle = '#e2e8f0';
+    g.fillText('Front', center, 29); g.fillText('Rear', center, canvas.height - 29);
+    g.fillText('L', 32, center); g.fillText('R', canvas.width - 32, center);
+    g.fillStyle = '#94a3b8';
+    g.beginPath(); g.ellipse(center, center, 11, 13, 0, 0, 2 * Math.PI); g.fill();
+    g.fillRect(center - 14, center - 4, 3, 8); g.fillRect(center + 11, center - 4, 3, 8);
+    g.beginPath(); g.moveTo(center - 4, center - 10); g.lineTo(center, center - 19);
+    g.lineTo(center + 4, center - 10); g.fill();
+    if (session.feedback) {
+      marker(g, session.feedback.response, '#38bdf8', 8);
+      if (isPractice()) {
+        marker(g, activeTrial().played, '#4ade80', 6);
+        g.fillStyle = '#86efac'; g.fillText('Actual direction', center, canvas.height - 10);
+      }
+    } else if (session.cursor) marker(g, session.cursor, '#38bdf8', 6);
+  }
+
   canvas.onclick = event => {
     const rect = canvas.getBoundingClientRect();
-    const x = (event.clientX - rect.left) / rect.width - .5;
-    const y = (event.clientY - rect.top) / rect.height - .5;
-    if (Math.hypot(x, y) < .04) return;
-    byId('localAz').value = Math.round(Math.atan2(-x, -y) / deg);
-    drawAnswer();
+    const x = (event.clientX - rect.left) / rect.width * canvas.width - center;
+    const y = (event.clientY - rect.top) / rect.height * canvas.height - center;
+    const radius = Math.hypot(x, y);
+    if (radius > domeRadius + 1) return;
+    const az = radius < 1 ? 0 : Math.round(Math.atan2(-x, -y) / deg);
+    answer(point(az, Math.max(-30, Math.round(90 - radius / scale))));
   };
-  byId('localAz').oninput = drawAnswer;
-  byId('localEl').oninput = drawAnswer;
 
   function axisConfused(expected, heard) {
     return Math.abs(expected) > 1e-6 && Math.abs(heard) > 1e-6 && expected * heard < 0;
@@ -14052,15 +14106,61 @@ window.addEventListener('load', () => {
     };
   }
 
-  byId('localAnswer').onclick = () => {
-    if (byId('localAnswer').disabled || !session) return;
-    const { listener, target, played, request, ir, ...condition } = session.trials[session.answers.length];
-    const response = point(Number(byId('localAz').value), Number(byId('localEl').value));
-    const reference = session.mode === 'compare' ? played : target;
-    session.answers.push({ listenerId:listener.id, target, request, played, response, ...condition, ...score(reference, response) });
-    if (session.answers.length < session.trials.length) showTrial();
-    else showResults();
-  };
+  function answer(response) {
+    if (!session || trialView.hidden || session.paused || session.feedback || !voice) return;
+    stopVoice();
+    session.feedback = { response, remaining:isPractice() ? 1000 : 400 };
+    renderProgress();
+    drawDome();
+    scheduleAdvance();
+  }
+
+  function scheduleAdvance() {
+    const feedback = session.feedback;
+    feedback.deadline = performance.now() + feedback.remaining;
+    feedbackTimer = setTimeout(() => {
+      feedbackTimer = null;
+      if (!isPractice()) {
+        const {listener, target, played, request, channel, condition, repetition} = activeTrial();
+        const {response} = feedback;
+        const metadata = session.mode === 'check' ? {channel, condition, repetition} : {};
+        const reference = session.mode === 'compare' ? played : target;
+        session.answers.push({ listenerId:listener.id, target, request, played, response, ...metadata, ...score(reference, response) });
+      }
+      session.index++;
+      if (session.index === session.practice.length + session.trials.length) showResults();
+      else showTrial();
+    }, feedback.remaining);
+  }
+
+  function togglePause() {
+    if (!session || trialView.hidden) return;
+    session.paused = !session.paused;
+    if (session.paused) {
+      stopVoice();
+      if (session.feedback) {
+        clearTimeout(feedbackTimer);
+        session.feedback.remaining = Math.max(0, session.feedback.deadline - performance.now());
+      }
+    } else if (session.feedback) scheduleAdvance();
+    else playTrial();
+    renderProgress();
+  }
+
+  function back() {
+    if (!session || (trialView.hidden && resultsView.hidden)) return;
+    if (session.feedback && !trialView.hidden) clearTimeout(feedbackTimer);
+    else {
+      if (session.index === 0) return;
+      session.index--;
+      if (!isPractice()) session.answers.pop();
+    }
+    stopVoice();
+    showTrial();
+  }
+
+  byId('localBack').onclick = back;
+  byId('localResultBack').onclick = back;
 
   function renderTable(headers, rows, container = byId('localTable')) {
     const table = document.createElement('table');
@@ -14083,8 +14183,10 @@ window.addEventListener('load', () => {
   function showResults() {
     trialView.hidden = true;
     resultsView.hidden = false;
+    byId('localHeader').hidden = false;
+    session.feedback = null;
     const { answers, mode, layout, listeners } = session;
-    const result = { version:1, mode, layout, created:new Date().toISOString(), trials:answers };
+    const result = { version:1, mode, layout, signal:session.signalName, created:new Date().toISOString(), trials:answers };
     const spreadView = byId('localSpread');
     spreadView.textContent = '';
     if (mode === 'compare') {
@@ -14111,12 +14213,13 @@ window.addEventListener('load', () => {
         ]));
       byId('localSummary').textContent = `ITU / calibrated. Mean angular error: ${pair(result.overall.itu.meanAngularError, result.overall.calibrated.meanAngularError, degrees)}. Positive elevation bias means you heard the sound too high.`;
       const key = listeners[0].key;
-      const settings = JSON.stringify([layout, session.trials.filter(t => t.condition === 'calibrated' && t.repetition === 1)
+      const settings = JSON.stringify([layout, session.signalName, session.level, session.trials.filter(t => t.condition === 'calibrated' && t.repetition === 1)
         .map(({channel, request}) => ({channel, request})).sort((a,b) => a.channel.localeCompare(b.channel))]);
       const sameSofa = other => typeof key === 'symbol' ? key === other : JSON.stringify(key) === JSON.stringify(other);
       let history = rounds.find(round => sameSofa(round.key) && round.settings === settings);
       if (!history) { history = { key, settings, measures:[] }; rounds.push(history); }
-      history.measures.push(result.overall);
+      session.historyIndex ??= history.measures.length;
+      history.measures[session.historyIndex] = result.overall;
       const measures = history.measures;
       if (measures.length > 1) {
         const range = (condition, field) => {
@@ -14151,12 +14254,13 @@ window.addEventListener('load', () => {
   };
   function reset() {
     generation++;
+    clearTimeout(feedbackTimer);
     stopVoice();
     session = null;
     status.textContent = '';
     byId('localStart').disabled = false;
     setup.inert = false;
-    byId('localVolume').disabled = false;
+    byId('localHeader').hidden = false;
     setup.hidden = false;
     trialView.hidden = true;
     resultsView.hidden = true;
@@ -14164,7 +14268,28 @@ window.addEventListener('load', () => {
   byId('localRepeat').onclick = reset;
   dialog.addEventListener('close', reset);
   // Keep the player's global keyboard handlers out of a blind trial.
-  dialog.addEventListener('keydown', event => event.stopPropagation());
+  dialog.addEventListener('keydown', event => {
+    event.stopPropagation();
+    if (!session) return;
+    if (event.key === 'Backspace' || (!trialView.hidden && event.code === 'Space')) {
+      event.preventDefault();
+      if (event.repeat) return;
+      if (event.key === 'Backspace') back();
+      else togglePause();
+    } else if (!trialView.hidden && event.target === canvas && !session.paused && !session.feedback) {
+      const moves = { ArrowLeft:[5,0], ArrowRight:[-5,0], ArrowUp:[0,5], ArrowDown:[0,-5] };
+      if (moves[event.key]) {
+        event.preventDefault();
+        const [az, el] = moves[event.key];
+        const cursor = session.cursor || point(0, 0);
+        session.cursor = point(wrap(cursor.az + az), Math.max(-30, Math.min(90, cursor.el + el)));
+        drawDome();
+      } else if (event.key === 'Enter' && session.cursor) {
+        event.preventDefault();
+        answer(session.cursor);
+      }
+    }
+  });
   modeControl.onchange = changeMode;
   changeMode();
 })();
