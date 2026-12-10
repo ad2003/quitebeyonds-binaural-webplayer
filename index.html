@@ -1192,13 +1192,16 @@
 
       <!-- Audio controls -->
       <div style="padding:5px 10px 2px;display:flex;gap:5px;align-items:center;">
-        <select id="audioSignalType" onchange="audioState.signalType=this.value"
+        <select id="audioSignalType" onchange="setStudioSignalType(this.value)"
           style="flex:1;background:var(--bg-deep);border:1px solid var(--border);border-radius:3px;
           color:var(--text);font-family:'Space Mono',monospace;font-size:0.6rem;padding:3px 5px;">
           <option value="pink">Pink Noise</option>
           <option value="sine">Sinus 1kHz</option>
           <option value="sweep">Sweep 20-20k</option>
           <option value="burst">Burst (kurz)</option>
+          <option value="clap">Clap</option>
+          <option value="shaker">Shaker</option>
+          <option value="keys">Keys</option>
         </select>
         <button onclick="document.getElementById('customSoundInput').click()"
           style="background:transparent;border:1px solid var(--border);border-radius:3px;
@@ -5746,6 +5749,7 @@ function playSpeakerResonance(ch) {
   else if(audioState.channelBuffers.has(ch)){ sigNode=ctx.createBufferSource();sigNode.buffer=audioState.channelBuffers.get(ch);sigNode.loop=true;sigNode.start(ctx.currentTime+0.05);}
   else if(isSub){sigNode=createBassNode(ctx);sigNode.start(0);}
   else if(type==='pink'||isBurst){sigNode=createPinkNoiseNode(ctx,isBurst?0.4:9999);sigNode.start(0);}
+  else if(STUDIO_TRANSIENTS.has(type)){sigNode=createStudioTransientNode(ctx,type);sigNode.start(0);}
   else if(type==='sine'){sigNode=createSineNode(ctx,1000,9999);sigNode.start(0);}
   else if(type==='sweep'){sigNode=createSweepNode(ctx,3.0);sigNode.start(0);}
   else{sigNode=createPinkNoiseNode(ctx,9999);sigNode.start(0);}
@@ -9397,8 +9401,13 @@ function _playTestSignal(ch) {
   const isBurst = type === 'burst';
   if (isSub)         { sigNode = createBassNode(ctx);                 sigNode.start(0); }
   else if (type==='pink'||isBurst) { sigNode = createPinkNoiseNode(ctx, isBurst?0.4:9999); sigNode.start(0); }
+  else if (STUDIO_TRANSIENTS.has(type)) { sigNode = createStudioTransientNode(ctx, type); sigNode.start(0); }
   else if (type==='sine')  { sigNode = createSineNode(ctx,1000,9999); sigNode.start(0); }
   else if (type==='sweep') { sigNode = createSweepNode(ctx,3.0);      sigNode.start(0); }
+  else if (type === 'custom' && audioState.customBuffer) {
+    sigNode = ctx.createBufferSource(); sigNode.buffer = audioState.customBuffer;
+    sigNode.loop = true; sigNode.start(0);
+  }
   else                     { sigNode = createPinkNoiseNode(ctx,9999); sigNode.start(0); }
   sigNode.connect(gainNode);
 
@@ -9477,6 +9486,7 @@ function _playTestSignal(ch) {
     _syncWebAudioListener();
   }
 
+  audioState.channelNodes.get(ch).isStudioTest = true;
   audioState.playingChannels.add(ch);
   if (isBurst || type==='sweep') sigNode.onended = () => stopChannelAudio(ch);
   updateSpeakerList();
@@ -9555,6 +9565,7 @@ async function playSpeakerWithBRIR(ch) {
     source.start(0, offset);
   } else if (sigType === 'bass')              { source = createBassNode(ctx);                    source.start(0); }
   else if (type === 'pink' || type === 'burst'){ source = createPinkNoiseNode(ctx, isBurst?0.4:9999); source.start(0); }
+  else if (STUDIO_TRANSIENTS.has(type))       { source = createStudioTransientNode(ctx, type); source.start(0); }
   else if (type === 'sine')                   { source = createSineNode(ctx, 1000, 9999);        source.start(0); }
   else if (type === 'sweep')                  { source = createSweepNode(ctx, 3.0);              source.start(0); }
   else                                        { source = createPinkNoiseNode(ctx, 9999);         source.start(0); }
@@ -9649,19 +9660,140 @@ function loadCustomSound(input) {
   reader.readAsArrayBuffer(file);
 }
 
-function createPinkNoiseNode(ctx, duration) {
-  const sr=ctx.sampleRate, sec=Math.min(duration>100?5:duration,5);
-  const buf=ctx.createBuffer(1,Math.floor(sr*sec),sr), d=buf.getChannelData(0);
-  let b0=0,b1=0,b2=0,b3=0,b4=0,b5=0,b6=0;
-  for(let i=0;i<d.length;i++){
-    const w=Math.random()*2-1;
-    b0=0.99886*b0+w*0.0555179; b1=0.99332*b1+w*0.0750759;
-    b2=0.96900*b2+w*0.1538520; b3=0.86650*b3+w*0.3104856;
-    b4=0.55000*b4+w*0.5329522; b5=-0.7616*b5-w*0.0168980;
-    d[i]=(b0+b1+b2+b3+b4+b5+b6+w*0.5362)*0.11; b6=w*0.115926;
+function pinkNoiseBuffer(ctx, pulse = false, duration = 2) {
+  const sr = ctx.sampleRate, len = Math.floor(sr * duration), buf = ctx.createBuffer(1, len, sr), d = buf.getChannelData(0);
+  let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
+  for (let i = 0; i < len; i++) {
+    const w = Math.random() * 2 - 1;
+    b0 = 0.99886 * b0 + w * 0.0555179; b1 = 0.99332 * b1 + w * 0.0750759; b2 = 0.96900 * b2 + w * 0.1538520;
+    b3 = 0.86650 * b3 + w * 0.3104856; b4 = 0.55000 * b4 + w * 0.5329522; b5 = -0.7616 * b5 - w * 0.0168980;
+    let v = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362) * 0.11; b6 = w * 0.115926;
+    if (pulse) { // 3 x 220 ms bursts, 130 ms gaps, then pause
+      const t = i / sr, k = Math.floor(t / 0.35), p = t - k * 0.35;
+      const on = k < 3 && p < 0.22; const fade = Math.min(p / 0.01, (0.22 - p) / 0.01, 1);
+      v *= on ? Math.max(0, fade) : 0;
+    }
+    d[i] = v;
   }
-  const node=ctx.createBufferSource(); node.buffer=buf; node.loop=(duration>100);
+  return buf;
+}
+function sampleRms(samples) {
+  let energy = 0;
+  for (const sample of samples) energy += sample * sample;
+  return Math.sqrt(energy / samples.length);
+}
+
+const pulseReferences = new WeakMap();
+function pulseReference(ctx) {
+  if (!pulseReferences.has(ctx)) {
+    const buffer = pinkNoiseBuffer(ctx, true);
+    pulseReferences.set(ctx, { buffer, rms: sampleRms(buffer.getChannelData(0)) });
+  }
+  return pulseReferences.get(ctx);
+}
+
+function matchSignalLevel(buffer, targetRms) {
+  const samples = buffer.getChannelData(0);
+  const rms = sampleRms(samples);
+  if (!(rms > 1e-8 && Number.isFinite(rms))) return false;
+  const gain = targetRms / rms;
+  for (let i = 0; i < samples.length; i++) samples[i] *= gain;
+  return true;
+}
+
+function transientBuffer(ctx, kind) {
+  const sr = ctx.sampleRate;
+  const buffer = ctx.createBuffer(1, Math.round(sr * 2), sr);
+  const samples = buffer.getChannelData(0);
+  const noise = () => Math.random() * 2 - 1;
+  const addBurst = (onset, duration, sample) => {
+    const start = Math.round(onset * sr);
+    const length = Math.round(duration * sr);
+    for (let i = 0; i < length; i++) samples[start + i] += sample(i / sr);
+  };
+  const attack = (t, seconds) => Math.min(1, t / seconds);
+  const filter = hz => 1 - Math.exp(-2 * Math.PI * hz / sr);
+  const bodyHigh = filter(3000), bodyLow = filter(1000), shakerLow = filter(4000);
+  const partials = [3083, 4327, 5911, 7429, 10133, 11881].filter(hz => hz < sr * 0.48);
+
+  for (let beat = 0; beat < 3; beat++) {
+    const onset = 0.02 + beat * 0.35;
+    if (kind === 'clap') {
+      for (const offset of [0, 0.006, 0.014]) {
+        let low = 0, high = 0;
+        addBurst(onset + offset, 0.12, t => {
+          const w = noise();
+          low += (w - low) * bodyLow;
+          high += (w - high) * bodyHigh;
+          return attack(t, 0.001) * (4 * (high - low) * Math.exp(-t / 0.022) + w * Math.exp(-t / 0.005));
+        });
+      }
+    } else if (kind === 'shaker') {
+      for (let click = 0; click < 100; click++) {
+        const offset = Math.random() * 0.18;
+        const strength = Math.sin(Math.PI * offset / 0.18) * (0.3 + Math.random() * 0.7);
+        let low = 0;
+        addBurst(onset + offset, 0.012, t => {
+          const w = noise();
+          low += (w - low) * shakerLow;
+          return (w - low) * strength * attack(t, 0.0005) * Math.exp(-t / 0.0017);
+        });
+      }
+    } else {
+      for (const offset of [0, 0.031, 0.072]) {
+        const tuning = 0.91 + Math.random() * 0.09;
+        addBurst(onset + offset, 0.22, t => {
+          let ring = 0;
+          for (const [i, hz] of partials.entries()) {
+            ring += Math.sin(2 * Math.PI * hz * tuning * t) * Math.exp(-t * (29 + 9 * i)) / (i + 2);
+          }
+          return attack(t, 0.0008) * (ring + 0.6 * noise() * Math.exp(-t / 0.002));
+        });
+      }
+    }
+  }
+  return buffer;
+}
+
+const STUDIO_TRANSIENTS = new Set(['clap', 'shaker', 'keys']);
+const studioNoiseLevels = new WeakMap();
+
+function createPinkNoiseNode(ctx, duration) {
+  const buffer = pinkNoiseBuffer(ctx, false, Math.min(duration, 5));
+  const node = ctx.createBufferSource();
+  node.buffer = buffer;
+  node.loop = duration > 100;
+  if (node.loop) studioNoiseLevels.set(ctx, sampleRms(buffer.getChannelData(0)));
   return node;
+}
+
+function createStudioTransientNode(ctx, type) {
+  if (!studioNoiseLevels.has(ctx)) {
+    studioNoiseLevels.set(ctx, sampleRms(pinkNoiseBuffer(ctx, false, 5).getChannelData(0)));
+  }
+  const node = ctx.createBufferSource();
+  node.buffer = transientBuffer(ctx, type);
+  matchSignalLevel(node.buffer, studioNoiseLevels.get(ctx));
+  node.loop = true;
+  return node;
+}
+
+function syncStudioSignalSelect() {
+  const select = document.getElementById('audioSignalType');
+  select.value = audioState.signalType;
+  if (!select.value) select.value = 'pink';
+}
+
+function setStudioSignalType(type) {
+  if (type === audioState.signalType) return;
+  audioState.signalType = type;
+  for (const ch of [...audioState.playingChannels]) {
+    const nodes = audioState.channelNodes.get(ch);
+    if (ch === 'LFE' || !nodes?.isStudioTest) continue;
+    nodes.source.onended = null;
+    stopChannelAudio(ch);
+    _playTestSignal(ch);
+  }
 }
 
 function createBassNode(ctx) {
@@ -12798,7 +12930,10 @@ const StateStore = (() => {
       audioState.channelLoop = new Set(snapshot.loopChannels);
     if (snapshot.extractModes)
       Object.entries(snapshot.extractModes).forEach(([ch, m]) => audioState.channelExtract.set(ch, m));
-    if (snapshot.signalType)               audioState.signalType  = snapshot.signalType;
+    if (snapshot.signalType) {
+      audioState.signalType = snapshot.signalType;
+      syncStudioSignalSelect();
+    }
     if (snapshot.hrtfEnabled !== undefined) audioState.hrtfEnabled = snapshot.hrtfEnabled;
     if (snapshot.dayMode     !== undefined) _newState.dayMode      = snapshot.dayMode;
 
@@ -13135,106 +13270,11 @@ window.addEventListener('load', () => {
   }
 
   // ── audio ──
-  function pinkNoiseBuffer(ctx, pulse) {
-    const sr = ctx.sampleRate, len = Math.floor(sr * 2), buf = ctx.createBuffer(1, len, sr), d = buf.getChannelData(0);
-    let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
-    for (let i = 0; i < len; i++) {
-      const w = Math.random() * 2 - 1;
-      b0 = 0.99886 * b0 + w * 0.0555179; b1 = 0.99332 * b1 + w * 0.0750759; b2 = 0.96900 * b2 + w * 0.1538520;
-      b3 = 0.86650 * b3 + w * 0.3104856; b4 = 0.55000 * b4 + w * 0.5329522; b5 = -0.7616 * b5 - w * 0.0168980;
-      let v = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362) * 0.11; b6 = w * 0.115926;
-      if (pulse) { // 3 x 220 ms bursts, 130 ms gaps, then pause
-        const t = i / sr, k = Math.floor(t / 0.35), p = t - k * 0.35;
-        const on = k < 3 && p < 0.22; const fade = Math.min(p / 0.01, (0.22 - p) / 0.01, 1);
-        v *= on ? Math.max(0, fade) : 0;
-      }
-      d[i] = v;
-    }
-    return buf;
-  }
-  function sampleRms(samples) {
-    let energy = 0;
-    for (const sample of samples) energy += sample * sample;
-    return Math.sqrt(energy / samples.length);
-  }
-
-  const pulseReferences = new WeakMap();
-  function pulseReference(ctx) {
-    if (!pulseReferences.has(ctx)) {
-      const buffer = pinkNoiseBuffer(ctx, true);
-      pulseReferences.set(ctx, { buffer, rms: sampleRms(buffer.getChannelData(0)) });
-    }
-    return pulseReferences.get(ctx);
-  }
-
-  function matchSignalLevel(ctx, buffer) {
-    const samples = buffer.getChannelData(0);
-    const rms = sampleRms(samples);
-    if (!(rms > 1e-8 && Number.isFinite(rms))) return false;
-    const gain = pulseReference(ctx).rms / rms;
-    for (let i = 0; i < samples.length; i++) samples[i] *= gain;
-    return true;
-  }
-
-  function transientBuffer(ctx, kind) {
-    const sr = ctx.sampleRate;
-    const buffer = ctx.createBuffer(1, Math.round(sr * 2), sr);
-    const samples = buffer.getChannelData(0);
-    const noise = () => Math.random() * 2 - 1;
-    const addBurst = (onset, duration, sample) => {
-      const start = Math.round(onset * sr);
-      const length = Math.round(duration * sr);
-      for (let i = 0; i < length; i++) samples[start + i] += sample(i / sr);
-    };
-    const attack = (t, seconds) => Math.min(1, t / seconds);
-    const filter = hz => 1 - Math.exp(-2 * Math.PI * hz / sr);
-    const bodyHigh = filter(3000), bodyLow = filter(1000), shakerLow = filter(4000);
-    const partials = [3083, 4327, 5911, 7429, 10133, 11881].filter(hz => hz < sr * 0.48);
-
-    for (let beat = 0; beat < 3; beat++) {
-      const onset = 0.02 + beat * 0.35;
-      if (kind === 'clap') {
-        for (const offset of [0, 0.006, 0.014]) {
-          let low = 0, high = 0;
-          addBurst(onset + offset, 0.12, t => {
-            const w = noise();
-            low += (w - low) * bodyLow;
-            high += (w - high) * bodyHigh;
-            return attack(t, 0.001) * (4 * (high - low) * Math.exp(-t / 0.022) + w * Math.exp(-t / 0.005));
-          });
-        }
-      } else if (kind === 'shaker') {
-        for (let click = 0; click < 100; click++) {
-          const offset = Math.random() * 0.18;
-          const strength = Math.sin(Math.PI * offset / 0.18) * (0.3 + Math.random() * 0.7);
-          let low = 0;
-          addBurst(onset + offset, 0.012, t => {
-            const w = noise();
-            low += (w - low) * shakerLow;
-            return (w - low) * strength * attack(t, 0.0005) * Math.exp(-t / 0.0017);
-          });
-        }
-      } else {
-        for (const offset of [0, 0.031, 0.072]) {
-          const tuning = 0.91 + Math.random() * 0.09;
-          addBurst(onset + offset, 0.22, t => {
-            let ring = 0;
-            for (const [i, hz] of partials.entries()) {
-              ring += Math.sin(2 * Math.PI * hz * tuning * t) * Math.exp(-t * (29 + 9 * i)) / (i + 2);
-            }
-            return attack(t, 0.0008) * (ring + 0.6 * noise() * Math.exp(-t / 0.002));
-          });
-        }
-      }
-    }
-    return buffer;
-  }
-
   function signalBuffer(ctx) {
     if (st.signal === 'pulse') return pulseReference(ctx).buffer;
     if (st.signal === 'file') return st.signalFile;
     const buffer = st.signal === 'noise' ? pinkNoiseBuffer(ctx, false) : transientBuffer(ctx, st.signal);
-    matchSignalLevel(ctx, buffer);
+    matchSignalLevel(buffer, pulseReference(ctx).rms);
     return buffer;
   }
 
@@ -13407,7 +13447,7 @@ window.addEventListener('load', () => {
       const decoded = await ctx.decodeAudioData(await file.arrayBuffer());
       if (load !== st.signalLoad) return;
       const buffer = monoSignalBuffer(ctx, decoded);
-      if (!matchSignalLevel(ctx, buffer)) {
+      if (!matchSignalLevel(buffer, pulseReference(ctx).rms)) {
         status.textContent = 'Die Audiodatei enthält nach dem Mono-Abmischen kein hörbares Signal.';
         return;
       }
