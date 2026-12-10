@@ -64,11 +64,17 @@ Wichtige Stellen (Zeilen Stand 10.12. nach #16):
 
 ## Kopfhörer & ASH-Korrektur (10.12.2026)
 - Kopfhörer: **Beyerdynamic DT 990 Pro (250 Ω)** (offener Over-Ear). Achtung: in ASH war vermutlich **DT 900** als Korrekturmodell gewählt → falsches Modell, zuerst prüfen. ASH: Headphone Target Curve = ASH Target, Compensate Headphone Roll-off an (nur Bass, +4 dB @ 20 Hz).
-- Mit ASH-Kopfhörerkorrektur (gewählt: DT 900, Samples A–N/Average) klangen Höhen/Grillen deutlich abgeschnitten; auch mit „Smooth High Frequencies“ an gefällt Max **ohne Korrektur besser** → Entscheidung: vorerst ohne Kopfhörerkorrektur.
+- Mit ASH-Kopfhörerkorrektur (gewählt: DT 900, Samples A–N/Average, Target „ASH Target“) klangen Höhen/Grillen deutlich abgeschnitten → zwischenzeitlich ohne Korrektur; **überholt** durch das neue Setup unten (DT 990 Pro/Rtings + 5128 DF).
 - Folge: Die Kalibrierung (`ash-kalibrierung.json`) wurde **mit** Korrektur erstellt → ohne Korrektur neu kalibrieren oder prüfen (Decke/Ohrhöhe). Kalibrierung und Filmwiedergabe (ash-atmos, bisher „Korrektur an“) müssen dieselbe Einstellung nutzen.
 - Offen/optional: Height check – compare mit vs. ohne Korrektur (seitlich/vorne), um zu sehen, ob die Korrektur die Ortung beeinflusst; bei Gleichstand gilt der Geschmack.
 - Noch prüfen (Screenshot Binaural Simulation → EQ Parameters): Driver-to-Ear Interaction und Loudness Compensation müssen auf **Over/On-Ear** stehen (nicht In-Ear aus der KZ-Zeit); danach BRIR/SOFA neu erzeugen.
 - Letzte Kalibrierung (mit Korrektur, 12:31): Grundebene einheitlich −20° (gleichmäßiger Versatz), alle Decken 60°; Vergleich zur 11-Uhr-Kalibrierung: Streuung 5–10° zwischen Sitzungen → Mittelwert aus zwei Sitzungen belastbarer. Decke vorne/seitlich (70°/110°) liegt im gut gehörten Bereich; TRL/TRR (150°) im Bereich mit umgekehrter Höhe → gezielt prüfen.
+
+## Neues ASH-Setup zum Testen (10.12.2026, spät)
+- Kopfhörer-Korrektur: Datenbank „Compilation“ → **Beyerdynamic DT 990 Pro → Quelle Rtings**, Headphone Target Curve **5128 DF** (Rtings misst auf B&K 5128 → passendes Paar), Smooth High Frequencies aus. Grund: „ASH Target“ senkte den Hochton zu stark (Regen weg); „Diffuse Field“ ließ die Höhen stehen. Binaural-Simulation geprüft und korrekt: Driver-to-Ear Over/On-Ear, Loudness Comp ASH Over/On-Ear, Room Target StormAudio LCR Cinema – Flat Highs. Direction Misalignment Correction: None lassen.
+- Listener: **B&K HATS 1 (SS2)** (Meta Sound Sphere 2, 2024; derselbe B&K-Kopf 4× gemessen, HATS 1–4 = Wiederholungen; Raster 6° Azimut × 3° Elevation, +90…−69°). Ersetzt zum Test den bisherigen **B&K 4128C (MMHR-HRIR)** – Verdacht: dort mit Hinter-dem-Ohr-Hörgerät gemessen → könnte die umgekehrte Höhe hinten erklären.
+- B&K-Einträge in ASH (aus `hrir_metadata.csv`): MMHR 4128C (Hörgerät), OlHeaD 4128C (Hörgeräte-DB, nur 91 Richtungen), B&K-4128 (DTU, nur 64 Richtungen – stand im Preset-Namen, prüfen welcher aktiv ist), SS2 HATS 1–4 (sauber). Menschen-HRTFs: >1000 aus 13 Datensätzen (u. a. HUTUBS 96, SS2 78, SADIE 18, Listen 50).
+- Nächster Hörtest: Height check – compare **nur hinten** (nach Sols Roving + Filter): SS2 HATS 1 gegen MMHR 4128C, sonst identische Exporte. Danach mit dem Gewinner neu kalibrieren; ash-atmos auf dieselbe Korrektur/Listener umstellen.
 
 ## Testplan HRTF-Auswahl (nach Umbau #21, kurze Sitzungen, eine Frage pro Sitzung)
 1. **Kopfhörer-Korrektur:** `ash.sofa` (4128C) im Height check, einmal mit der jetzigen ASH-Einstellung „Headphone Compensation“, einmal mit „None“ (sonst nichts ändern). Optional zusätzlich Equalizer-APO-Korrektur an/aus. Klärt, ob die Korrektur die Höhenhinweise (4–16 kHz) verwischt.
@@ -95,3 +101,4 @@ Fertig, wenn: Umkehr hinten mit Roving bestätigt oder widerlegt; mindestens ein
 - 2026-12-10 (später): PRs #18, #20, #21 (Ortungstest); drei Testläufe, Höhe kommt mit Kunstköpfen nicht an; Testplan HRTF-Auswahl
 - 2026-12-10 (abends): Height check compare, 2 Läufe: Seite sicher, vorne unklar, hinten Höhe umgekehrt; Roving + Azimut-Filter bei Sol
 - 2026-12-10 (spät): DT 990 Pro (in ASH evtl. falsch DT 900 gewählt) ohne ASH-Kopfhörerkorrektur bevorzugt → Kalibrierung neu/prüfen
+- 2026-12-10 (spät): Ursache dumpfe Höhen = Target „ASH Target“; neues Setup DT 990 Pro (Rtings) + 5128 DF, Listener SS2 HATS 1 zum Test gegen MMHR 4128C
