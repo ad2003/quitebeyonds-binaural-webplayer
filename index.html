@@ -1177,7 +1177,7 @@
             style="display:none;background:transparent;border:1px solid var(--border);
             border-radius:3px;color:var(--text-dim);font-family:'Space Mono',monospace;
             font-size:0.56rem;padding:4px 6px;cursor:pointer;transition:all .15s;"
-            title="KU100 HRTF aktivieren/deaktivieren">
+            title="Toggle KU100 HRTF">
             KU100: OFF
           </button>
         </div>
@@ -4636,7 +4636,7 @@ function _updateSoundscapeList(list) {
         <button class="spk-play-btn"
           style="font-size:0.55rem;padding:2px 4px;opacity:0.5;"
           onclick="event.stopPropagation();removeSoundscapeSource('${id}')"
-          title="Source entfernen">✕</button>
+          title="Remove source">✕</button>
       </div>
     </div>`;
   }).join('');
@@ -11428,7 +11428,7 @@ async function loadKU100SOFA(input) {
 
 // ── HRTF Lookup: find nearest IR for a given azimuth + elevation ────
 function _ku100FindNearest(azDeg, elDeg) {
-  if (!ku100State.entries.length) { log('⚠ KU100: entries leer!', 'warn'); return null; }
+  if (!ku100State.entries.length) { log('⚠ KU100: no impulse responses loaded', 'warn'); return null; }
   return _sofaNearest(ku100State.entries, -azDeg, elDeg).buf;
 }
 
