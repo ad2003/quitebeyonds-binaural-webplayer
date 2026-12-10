@@ -74,6 +74,7 @@ Wichtige Stellen (Zeilen Stand 10.12. nach #16):
 - Kopfhörer-Korrektur: Datenbank „Compilation“ → **Beyerdynamic DT 990 Pro → Quelle Rtings**, Headphone Target Curve **5128 DF** (Rtings misst auf B&K 5128 → passendes Paar), Smooth High Frequencies aus. Grund: „ASH Target“ senkte den Hochton zu stark (Regen weg); „Diffuse Field“ ließ die Höhen stehen. Binaural-Simulation geprüft und korrekt: Driver-to-Ear Over/On-Ear, Loudness Comp ASH Over/On-Ear, Room Target StormAudio LCR Cinema – Flat Highs. Direction Misalignment Correction: None lassen.
 - Listener: **B&K HATS 1 (SS2)** (Meta Sound Sphere 2, 2024; derselbe B&K-Kopf 4× gemessen, HATS 1–4 = Wiederholungen; Raster 6° Azimut × 3° Elevation, +90…−69°). Ersetzt zum Test den bisherigen **B&K 4128C (MMHR-HRIR)** – Verdacht: dort mit Hinter-dem-Ohr-Hörgerät gemessen → könnte die umgekehrte Höhe hinten erklären.
 - B&K-Einträge in ASH (aus `hrir_metadata.csv`): MMHR 4128C (Hörgerät), OlHeaD 4128C (Hörgeräte-DB, nur 91 Richtungen), B&K-4128 (DTU, nur 64 Richtungen – stand im Preset-Namen, prüfen welcher aktiv ist), SS2 HATS 1–4 (sauber). Menschen-HRTFs: >1000 aus 13 Datensätzen (u. a. HUTUBS 96, SS2 78, SADIE 18, Listen 50).
+- **Ergebnis erste Kalibrierung mit neuem Setup (SS2 HATS 1 + DT 990 Pro/Rtings + 5128 DF):** Max hat zurückgesetzt und die **ITU-Standardpositionen klangen okay** – keine Spreizung (vorher Ohrhöhe −20°, Decke 60° = Rand der SOFA) nötig. Für ash-atmos: ohne Kalibrier-JSON bzw. neu exportieren (`sofa` = neue Datei). Noch bestätigen: A/B ITU vs. alte Werte an TFL und TRL; zweite Sitzung an anderem Tag.
 - Nächster Hörtest: Height check – compare **nur hinten** (nach Sols Roving + Filter): SS2 HATS 1 gegen MMHR 4128C, sonst identische Exporte. Danach mit dem Gewinner neu kalibrieren; ash-atmos auf dieselbe Korrektur/Listener umstellen.
 
 ## Testplan HRTF-Auswahl (nach Umbau #21, kurze Sitzungen, eine Frage pro Sitzung)
@@ -102,3 +103,4 @@ Fertig, wenn: Umkehr hinten mit Roving bestätigt oder widerlegt; mindestens ein
 - 2026-12-10 (abends): Height check compare, 2 Läufe: Seite sicher, vorne unklar, hinten Höhe umgekehrt; Roving + Azimut-Filter bei Sol
 - 2026-12-10 (spät): DT 990 Pro (in ASH evtl. falsch DT 900 gewählt) ohne ASH-Kopfhörerkorrektur bevorzugt → Kalibrierung neu/prüfen
 - 2026-12-10 (spät): Ursache dumpfe Höhen = Target „ASH Target“; neues Setup DT 990 Pro (Rtings) + 5128 DF, Listener SS2 HATS 1 zum Test gegen MMHR 4128C
+- 2026-12-10 (spät): Mit SS2 HATS 1 + neuer Korrektur passen die ITU-Standardpositionen ohne Kalibrierung
