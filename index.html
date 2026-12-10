@@ -13039,15 +13039,23 @@ window.addEventListener('load', () => {
         <option value="714">7.1.4</option>
       </select>
       <span style="font-size:.78rem;color:var(--text-dim)">Signal</span>
-      <select id="calSignal" onchange="calSignalChanged()">
+      <select id="calSignal" aria-label="Signal" onchange="calSignalChanged()">
         <option value="pulse">Rauschpulse</option>
         <option value="noise">Dauerrauschen</option>
+        <option value="clap">Klatschen</option>
+        <option value="shaker">Rassel</option>
+        <option value="keys">Schlüssel</option>
+        <option value="file">Eigene Datei…</option>
       </select>
+      <input type="file" id="calSignalFile" accept="audio/*,.wav,.mp3,.flac,.ogg,.m4a,.aac,.aif,.aiff,.opus,.webm"
+             hidden onchange="calLoadSignalFile(this)">
+      <button id="calReplaceSignalFile" type="button" hidden onclick="document.getElementById('calSignalFile').click()">Datei wechseln…</button>
       <span style="font-size:.78rem;color:var(--text-dim)">Lautstärke</span>
       <input type="range" id="calVol" min="-40" max="0" value="-14" oninput="calVolChanged()" style="width:110px">
       <span class="sp"></span>
       <span id="calSofaName" style="font-family:'Space Mono',monospace;font-size:.68rem;color:var(--text-dim)"></span>
     </div>
+    <div id="calSignalStatus" role="status" class="cal-sub"></div>
     <div class="cal-grid">
       <div class="cal-list" id="calList"></div>
       <div class="cal-main">
@@ -13098,7 +13106,8 @@ window.addEventListener('load', () => {
   TARGETS['716'] = TARGETS['714'].concat([['TRL',150,45],['TRR',-150,45]]);
   const KEY = 'ashCalibration_v1';
   const st = { layout: '716', idx: 0, ch: {}, done: {}, playing: false, ab: false, src: null, voice: null,
-               out: null, entries: null, norm: 1, elMin: -45, elMax: 60, sofaName: '' };
+               out: null, entries: null, norm: 1, elMin: -45, elMax: 60, sofaName: '',
+               signal: 'pulse', signalFile: null, signalFileName: '', signalLoad: 0 };
   const wrap = a => { a = ((a % 360) + 540) % 360 - 180; return a === -180 ? 180 : a; };
   function load() { try { const s = JSON.parse(localStorage.getItem(KEY) || '{}');
     if (s.layout) st.layout = s.layout; st.ch = s.ch || {}; st.done = s.done || {}; } catch (_) {} }
@@ -13126,10 +13135,9 @@ window.addEventListener('load', () => {
   }
 
   // ── audio ──
-  function signalBuffer(ctx) {
+  function pinkNoiseBuffer(ctx, pulse) {
     const sr = ctx.sampleRate, len = Math.floor(sr * 2), buf = ctx.createBuffer(1, len, sr), d = buf.getChannelData(0);
     let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
-    const pulse = document.getElementById('calSignal').value === 'pulse';
     for (let i = 0; i < len; i++) {
       const w = Math.random() * 2 - 1;
       b0 = 0.99886 * b0 + w * 0.0555179; b1 = 0.99332 * b1 + w * 0.0750759; b2 = 0.96900 * b2 + w * 0.1538520;
@@ -13144,6 +13152,117 @@ window.addEventListener('load', () => {
     }
     return buf;
   }
+  function sampleRms(samples) {
+    let energy = 0;
+    for (const sample of samples) energy += sample * sample;
+    return Math.sqrt(energy / samples.length);
+  }
+
+  const pulseReferences = new WeakMap();
+  function pulseReference(ctx) {
+    if (!pulseReferences.has(ctx)) {
+      const buffer = pinkNoiseBuffer(ctx, true);
+      pulseReferences.set(ctx, { buffer, rms: sampleRms(buffer.getChannelData(0)) });
+    }
+    return pulseReferences.get(ctx);
+  }
+
+  function matchSignalLevel(ctx, buffer) {
+    const samples = buffer.getChannelData(0);
+    const rms = sampleRms(samples);
+    if (!(rms > 1e-8 && Number.isFinite(rms))) return false;
+    const gain = pulseReference(ctx).rms / rms;
+    for (let i = 0; i < samples.length; i++) samples[i] *= gain;
+    return true;
+  }
+
+  function transientBuffer(ctx, kind) {
+    const sr = ctx.sampleRate;
+    const buffer = ctx.createBuffer(1, Math.round(sr * 2), sr);
+    const samples = buffer.getChannelData(0);
+    const noise = () => Math.random() * 2 - 1;
+    const addBurst = (onset, duration, sample) => {
+      const start = Math.round(onset * sr);
+      const length = Math.round(duration * sr);
+      for (let i = 0; i < length; i++) samples[start + i] += sample(i / sr);
+    };
+    const attack = (t, seconds) => Math.min(1, t / seconds);
+    const filter = hz => 1 - Math.exp(-2 * Math.PI * hz / sr);
+    const bodyHigh = filter(3000), bodyLow = filter(1000), shakerLow = filter(4000);
+    const partials = [3083, 4327, 5911, 7429, 10133, 11881].filter(hz => hz < sr * 0.48);
+
+    for (let beat = 0; beat < 3; beat++) {
+      const onset = 0.02 + beat * 0.35;
+      if (kind === 'clap') {
+        for (const offset of [0, 0.006, 0.014]) {
+          let low = 0, high = 0;
+          addBurst(onset + offset, 0.12, t => {
+            const w = noise();
+            low += (w - low) * bodyLow;
+            high += (w - high) * bodyHigh;
+            return attack(t, 0.001) * (4 * (high - low) * Math.exp(-t / 0.022) + w * Math.exp(-t / 0.005));
+          });
+        }
+      } else if (kind === 'shaker') {
+        for (let click = 0; click < 100; click++) {
+          const offset = Math.random() * 0.18;
+          const strength = Math.sin(Math.PI * offset / 0.18) * (0.3 + Math.random() * 0.7);
+          let low = 0;
+          addBurst(onset + offset, 0.012, t => {
+            const w = noise();
+            low += (w - low) * shakerLow;
+            return (w - low) * strength * attack(t, 0.0005) * Math.exp(-t / 0.0017);
+          });
+        }
+      } else {
+        for (const offset of [0, 0.031, 0.072]) {
+          const tuning = 0.91 + Math.random() * 0.09;
+          addBurst(onset + offset, 0.22, t => {
+            let ring = 0;
+            for (const [i, hz] of partials.entries()) {
+              ring += Math.sin(2 * Math.PI * hz * tuning * t) * Math.exp(-t * (29 + 9 * i)) / (i + 2);
+            }
+            return attack(t, 0.0008) * (ring + 0.6 * noise() * Math.exp(-t / 0.002));
+          });
+        }
+      }
+    }
+    return buffer;
+  }
+
+  function signalBuffer(ctx) {
+    if (st.signal === 'pulse') return pulseReference(ctx).buffer;
+    if (st.signal === 'file') return st.signalFile;
+    const buffer = st.signal === 'noise' ? pinkNoiseBuffer(ctx, false) : transientBuffer(ctx, st.signal);
+    matchSignalLevel(ctx, buffer);
+    return buffer;
+  }
+
+  function monoSignalBuffer(ctx, decoded) {
+    const buffer = ctx.createBuffer(1, decoded.length, decoded.sampleRate);
+    const samples = buffer.getChannelData(0);
+    for (let ch = 0; ch < decoded.numberOfChannels; ch++) {
+      const input = decoded.getChannelData(ch);
+      for (let i = 0; i < samples.length; i++) samples[i] += input[i] / decoded.numberOfChannels;
+    }
+    // Fade the loop edges to avoid emphasizing the file boundary.
+    const edge = Math.min(Math.floor(decoded.sampleRate * 0.005), Math.floor(samples.length / 4));
+    for (let i = 0; i < edge; i++) {
+      const gain = i / edge;
+      samples[i] *= gain;
+      samples[samples.length - 1 - i] *= gain;
+    }
+    return buffer;
+  }
+
+  function useSignal(signal) {
+    st.signal = signal;
+    document.getElementById('calSignal').value = signal;
+    document.getElementById('calReplaceSignalFile').hidden = signal !== 'file';
+    document.getElementById('calSignalStatus').textContent = signal === 'file' ? st.signalFileName : '';
+    if (st.playing) { stop(); start(); }
+  }
+
   function volGain() { return Math.pow(10, (+document.getElementById('calVol').value) / 20); }
   function makeVoice(ctx, az, el) {
     const conv = ctx.createConvolver(); conv.normalize = false; conv.buffer = sofaPoint(az, el).e.buf;
@@ -13155,10 +13274,10 @@ window.addEventListener('load', () => {
   function heardPos() { const c = cur(); return st.ab ? { az: c[1], el: c[2] } : pos(c[0]); }
   function route() {
     if (!st.playing) return;
-    const ctx = getAudioContext(), p = heardPos(), old = st.voice;
+    const ctx = getAudioContext(), p = heardPos(), old = st.voice, source = st.src;
     st.voice = makeVoice(ctx, p.az, p.el);
     if (old) { old.g.gain.setTargetAtTime(0, ctx.currentTime, 0.015);
-      setTimeout(() => { try { st.src.disconnect(old.conv); old.g.disconnect(); } catch (_) {} }, 200); }
+      setTimeout(() => { try { source.disconnect(old.conv); old.g.disconnect(); } catch (_) {} }, 200); }
   }
   function start() {
     if (!prepSofa()) { warn(); return; }
@@ -13257,11 +13376,48 @@ window.addEventListener('load', () => {
   }
 
   // ── actions (global for onclick) ──
-  window.calOpen = function () { load(); document.getElementById('calModal').style.display = 'block'; render(); };
-  window.calClose = function () { stop(); st.ab = false; document.getElementById('calModal').style.display = 'none'; };
+  window.calOpen = function () {
+    load();
+    document.getElementById('calSignalStatus').textContent = st.signal === 'file' ? st.signalFileName : '';
+    document.getElementById('calModal').style.display = 'block';
+    render();
+  };
+  window.calClose = function () { st.signalLoad++; stop(); st.ab = false; document.getElementById('calModal').style.display = 'none'; };
   window.calSelect = function (i) { st.idx = i; st.ab = false; route(); render(); };
   window.calSetLayout = function (v) { st.layout = v; st.idx = Math.min(st.idx, targets().length - 1); save(); route(); render(); };
-  window.calSignalChanged = function () { if (st.playing) { stop(); start(); } };
+  window.calSignalChanged = function () {
+    st.signalLoad++;
+    const select = document.getElementById('calSignal');
+    if (select.value === 'file' && !st.signalFile) {
+      select.value = st.signal;
+      document.getElementById('calSignalFile').click();
+      return;
+    }
+    useSignal(select.value);
+  };
+  window.calLoadSignalFile = async function (input) {
+    const file = input.files[0];
+    input.value = '';
+    if (!file) return;
+    const load = ++st.signalLoad;
+    const status = document.getElementById('calSignalStatus');
+    status.textContent = 'Audiodatei wird geladen…';
+    try {
+      const ctx = getAudioContext();
+      const decoded = await ctx.decodeAudioData(await file.arrayBuffer());
+      if (load !== st.signalLoad) return;
+      const buffer = monoSignalBuffer(ctx, decoded);
+      if (!matchSignalLevel(ctx, buffer)) {
+        status.textContent = 'Die Audiodatei enthält nach dem Mono-Abmischen kein hörbares Signal.';
+        return;
+      }
+      st.signalFile = buffer;
+      st.signalFileName = file.name;
+      useSignal('file');
+    } catch (_) {
+      if (load === st.signalLoad) status.textContent = 'Die Audiodatei konnte nicht gelesen werden.';
+    }
+  };
   window.calVolChanged = function () { if (st.out) st.out.gain.setTargetAtTime(volGain() * st.norm * 0.5, getAudioContext().currentTime, 0.02); };
   window.calTogglePlay = function () { st.playing ? stop() : start(); };
   window.calToggleAB = function () { st.ab = !st.ab; if (!st.playing) start(); else route(); render(); };
