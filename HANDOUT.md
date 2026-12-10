@@ -31,32 +31,49 @@ Wichtige Stellen (Zeilen Stand 10.12. nach #16):
 - #3 Richtungssuche (gemeinsam Player + Kalibrierung) und #2 natürliche Pegel je Richtung: gemergt (PR #11), von Max mit ASH-SOFA angehört, kein Pegelsprung beim Ziehen
 - Kalibrier-Dialog mit Testklängen Clap/Shaker/Keys/eigene Datei (PR #13); dieselben Klänge im Studio (PR #15)
 - Studio 7.1.4/7.1.6 auf make_ir-Positionen, Kalibrierung anwenden/importieren/übernehmen (PR #16)
+- Ortungstest (PR #21) läuft im Entwurf, erste Läufe gemacht (siehe Ergebnisse)
 - Max' aktuelle Kalibrierung (ASH-SOFA): Ohrhöhe −10…−15°, Center −20°, FL/FR ±35°, alle Decken 60° statt 45° → Höhen werden für ihn gestaucht, die SOFA passt nicht ideal (Motiv für #9)
 
 ## Entscheidungen (Max)
 - Kalibrierung lebt im Player (keine eigene App); ash-atmos liest die JSON
 - Positionen aus der ASH-Kette, nicht aus der SOFA (SOFA enthält nur ein Messraster)
+- Bei `ash.sofa` (4128C) bleiben, bis ein Menschen-HRTF im Test besser ist; KU 100 raus
 - Eigene HRTF aus Fotos: wenige Ohrfotos = nur Datenbank-Auswahl (#9 misst direkt, daher #9 zuerst). Echte eigene HRTF nur per Photogrammetrie (~100 Fotos) → Mesh2HRTF → SOFA: aufwendig, Ergebnis offen; erst angehen, wenn der beste ASH-Listener in #9 unbefriedigend ist (Fertig-Kriterium dann: eigene SOFA ortet im #9-Test besser)
 - Nächstes Paket für „professionelle“ Kalibrierung: (1) passende HRTF wählen und (3) Kalibrierung blind prüfen – beides in #9. Danach Pegel pro Kanal; Kopfhörer-EQ und Head-Tracking erst später (Head-Tracking geht für fertig gerenderte Filme nicht)
 
 ## Verworfen
 - Eigene Kalibrier-App neben dem Player
 - `normalize = true` beibehalten (Richtungspegel gingen verloren) – ersetzt durch festen Gain + Pegelnachführung beim Ziehen
+- Kuppel-Ansicht für die Antwort im Ortungstest (nicht intuitiv, verlangt präzise Höhe, die Max nicht präzise hört)
 - Wartezeit vor dem Verschieben angeklickter Boxen – stattdessen Greifpunkt merken + 4-px-Schwelle (#17)
 - Schalter „ash-atmos-Positionen“ – 7.1.4/7.1.6 nutzen die Ziele immer
 
+## Ortungstest: Ergebnisse 10.12.2026 (Max, Compare listeners, 3 SOFAs à 20 Versuche)
+- Alle drei Testdateien waren **Kunstköpfe**: `ash.sofa` = B&K 4128C, `ash_4128.sofa`, `ash_ku100.sofa`.
+- Links/rechts (Ohrhöhe, ohne Vorne/hinten), Schnitt aus 3 Läufen: ash.sofa 17,3° · ash_4128 18,2° · KU 100 23,9° → 4128C und 4128 gleichauf, KU 100 fällt raus. Vorne/hinten-Verwechslungen bei allen gleich (16–17 von 60).
+- **Höhe kommt praktisch nicht an:** Korrelation gespielt/gehört 0,03 (Clap), 0,13 (Shaker). Max: „nicht klar oben oder unten“. Passt zur Forschung (KEMAR-Kunstkopf r ≈ 0,04, eigener HRTF r ≈ 0,57).
+- Bedienung war zu schwer: freie Ortung über 60 Versuche ermüdend, Kuppel-Höheneingabe nicht verständlich (Lauf 1 ganz ohne Höhe). → Umbau in PR #21 (siehe unten).
+
+## Testplan HRTF-Auswahl (nach Umbau #21, kurze Sitzungen, eine Frage pro Sitzung)
+1. **Kopfhörer-Korrektur:** `ash.sofa` (4128C) im Height check, einmal mit der jetzigen ASH-Einstellung „Headphone Compensation“, einmal mit „None“ (sonst nichts ändern). Optional zusätzlich Equalizer-APO-Korrektur an/aus. Klärt, ob die Korrektur die Höhenhinweise (4–16 kHz) verwischt.
+2. **Menschen-HRTFs:** In ASH Listener-Typ „Human Listener“, 4–6 verschiedene Listener mit sonst identischen Einstellungen exportieren; jeden einmal durch den Height check (~1,5 min), auf 2 Tage verteilt. Studie: für > 95 % der Personen gibt es in einer kleinen repräsentativen Auswahl mindestens einen gut passenden HRTF.
+3. **Finale:** die 2 besten Menschen gegen `ash.sofa` in „Compare listeners“ (mit Pausen).
+4. Erst wenn auch Menschen-HRTFs keine Höhe liefern (Height check nicht über Zufall): eigene HRTF (Photogrammetrie → Mesh2HRTF). Maßstab: Höhen-Korrelation deutlich über 0 bzw. Height check signifikant über 33 %.
+- Statistik Height check: 3 Antworten, Raten = 33 %; 24 Versuche → ab 13 richtig (54 %) mit p < 0,05 über Zufall; 48 Versuche → ab 22 (46 %). Unterschiede zwischen zwei Bedingungen mit 24 Versuchen nur bei großen Effekten sichtbar, bei knappem Ergebnis wiederholen.
+- Vorne/hinten ist ohne Head-Tracking nicht ganz lösbar (fertig gerenderter Film); nicht Ziel dieses Plans.
+
 ## Offene Punkte
-- PR #18 (#17): Greifpunkt + Klick-Schwelle beim Ziehen – Review offen, ggf. auf neues `main` rebasen
-- #19 Nachträge zu #16: Export im Studio, kurze Knöpfe, **englische UI**, „Snap to SOFA“-Winkel, Kalibrierung bei Raumänderung erhalten
-- #9 Ortungstest: besten Listener finden + Kalibrierung blind prüfen (Kommentar vom 10.12.)
+- PR #18 (Greifpunkt) und PR #20 (#19: Studio-Export, englische UI, Snap/Raum-Fixes): reviewt, bereit zum Mergen (Max hat noch nicht freigegeben)
+- PR #21 (#9 Ortungstest) – Umbau durch Sol läuft: Kuppel raus; Antwort = Richtung per Klick auf Kreis + Höhe in 5 Stufen (Tasten 1–5: deutlich oben … deutlich unten); neuer Modus „Height check“ (24 Versuche, ↑/→/↓, % richtig gegen 33 % Zufall, Binomialtest); Höhe als Kategorie auswerten (Trefferquote, Spearman), Grad nur als Näherung; Pause alle 20 Versuche; Übungsversuche mit Rückmeldung; Signal Shaker/Clap in Schleife. Danach Review + Testdatei für Max, dann mergen.
 - #6 offline ohne Google Fonts/CDNs · #4 bewegte Quellen interpolieren · #7 große SOFA schneller laden · #8 Module + Build zu einer Datei
 - Später: Pegel pro Kanal in der Kalibrierung (JSON + ash-atmos)
 
 ## Nächste Aufgabe
-PR #18 reviewen/mergen, #19 umsetzen lassen, dann #9.
-Fertig, wenn (#9): ≥ 3 SOFAs in einer Sitzung mit ≥ 20 Versuchen je Listener, randomisiert und verschachtelt; Ranking nach mittlerem Winkelfehler mit Vorne/Hinten-Verwechslungen und Höhen-Bias; Prüfmodus vergleicht eine SOFA mit/ohne Kalibrierung pro Kanal; Ergebnis als JSON exportierbar.
+PR #21-Umbau reviewen, Testdatei an Max; dann Testplan Schritt 1 (Kopfhörer-Korrektur). #18 und #20 mergen, sobald Max freigibt.
+Fertig, wenn (#21): Antwort-Eingabe ohne Erklärung verständlich; Height check ≈ 1,5 min mit einer Taste pro Versuch; Ergebnis zeigt % richtig gegen Zufall.
 
 ## Historie
 - vor 12/2026: Player gebaut, Live-Demo
 - 2026-12-09: Kalibrier-Modus für ash-atmos (PR #1), Issues #2–#8
 - 2026-12-10: HANDOUT angelegt; #3 + #2 (PR #11), Testklänge (PR #13, #15), 7.1.6 + Kalibrier-Sync (PR #16); Issues #17, #19; #9 um Kalibrier-Prüfung erweitert
+- 2026-12-10 (später): PRs #18, #20, #21 (Ortungstest); drei Testläufe, Höhe kommt mit Kunstköpfen nicht an; Testplan HRTF-Auswahl
