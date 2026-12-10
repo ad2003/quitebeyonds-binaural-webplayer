@@ -3887,7 +3887,7 @@ function onMouseUp() {
             const ctx2 = getAudioContext();
             const {az, el} = getSpeakerAnglesInHeadFrame(ch);
             const conv2 = ctx2.createConvolver();
-            conv2.normalize = true; conv2.buffer = _ku100FindNearest(az, el);
+            conv2.normalize = false; conv2.buffer = _ku100FindNearest(az, el);
             try { nodes2._gainNode.disconnect(); } catch(_) {}
             try { if (nodes2.panner) nodes2.panner.disconnect(); } catch(_) {}
             nodes2._gainNode.connect(conv2);
@@ -3913,53 +3913,14 @@ function onMouseUp() {
       if (dragType === 'speaker' && dragCh && audioState.playingChannels.has(dragCh)) {
         toSwitch.push(dragCh);
       } else if (dragType === 'listener') {
-        const offset = playerGetElapsed();
         audioState.playingChannels.forEach(ch => {
           if (_ku100DragChannels.has(ch)) toSwitch.push(ch);
         });
-        if (toSwitch.length) {
-          const withBuf  = toSwitch.filter(ch => audioState.channelBuffers.has(ch));
-          const testOnly = toSwitch.filter(ch => !audioState.channelBuffers.has(ch));
-          testOnly.forEach(ch => {
-            _ku100DragChannels.delete(ch);
-            const nodes = audioState.channelNodes.get(ch);
-            if (!nodes?._gainNode) return;
-            const ctx2 = getAudioContext();
-            const {az, el} = getSpeakerAnglesInHeadFrame(ch);
-            const conv2 = ctx2.createConvolver();
-            conv2.normalize = true; conv2.buffer = _ku100FindNearest(az, el);
-            try { nodes._gainNode.disconnect(); } catch(_) {}
-            try { if (nodes.panner) nodes.panner.disconnect(); } catch(_) {}
-            nodes._gainNode.connect(conv2);
-            conv2.connect(_playerMasterGain || ctx2.destination);
-            nodes.panner = conv2; nodes.isKU100mode = true;
-            _applyChannelGain(ch);
-          });
-          if (withBuf.length) {
-            audioState.playSession = (audioState.playSession || 0) + 1;
-            const mySession = audioState.playSession;
-            withBuf.forEach(ch => { _ku100DragChannels.delete(ch); stopChannelAudio(ch); });
-            setTimeout(() => {
-              if (audioState.playSession !== mySession) return;
-              withBuf.forEach(ch => {
-                const buf = audioState.channelBuffers.get(ch);
-                if (buf) {
-                  _startOneChannelKU100only(ch, buf, offset % buf.duration);
-                  setTimeout(() => _applyChannelGain(ch), 20);
-                }
-              });
-            }, 0);
-          }
-          toSwitch.length = 0;
-        }
       }
     }
     _setPreviewIndicator(false);
     toSwitch.forEach((ch, i) => {
-      setTimeout(() => {
-        const nodes3 = audioState.channelNodes.get(ch);
-        _ku100FromDragMode(ch);
-      }, i * 15);
+      setTimeout(() => _ku100FromDragMode(ch), i * 15);
     });
   }
 
@@ -5447,19 +5408,14 @@ function _distanceGain(ch) {
   return 1.0 / (1.0 + DISTANCE_ROLLOFF * Math.max(0, d - 1.0));
 }
 
-function _getChannelTargetGain(ch) {
+function _getChannelTargetGain(ch, isKU100 = audioState.channelNodes.get(ch)?.isKU100mode) {
   const vol    = parseFloat(audioState.channelVolumes.get(ch) ?? 1.0);
   const muted  = audioState.mutedChannels?.has(ch) ? 0 : 1;
   const soloed = audioState.soloChannels.size > 0 && !audioState.soloChannels.has(ch) ? 0 : 1;
   const base   = ch === 'LFE' ? 0.5 : 0.82;
-  // KU100 correction: use explicit flag stored on nodes rather than type-detection
-  // (panner type changes during drag mode, flag stays accurate)
-  const nodes  = audioState.channelNodes.get(ch);
-  const isKU100 = ku100State.active && nodes?.isKU100mode === true;
-  const ku100corr = isKU100 ? (ku100State.gainCorrection || 1.5) : 1.0;
   // KU100 has no built-in distance attenuation — apply same formula as PannerNode
-  const distCorr = isKU100 ? _distanceGain(ch) : 1.0;
-  return base * vol * muted * soloed * ku100corr * distCorr;
+  const distCorr = ku100State.active && isKU100 ? _distanceGain(ch) : 1.0;
+  return base * vol * muted * soloed * distCorr;
 }
 
 function _applyChannelGain(ch) {
@@ -5467,6 +5423,10 @@ function _applyChannelGain(ch) {
   const nodes = audioState.channelNodes.get(ch);
   const gainNode = nodes?._gainNode || nodes?.gain;
   if (!gainNode) return;
+  if (_ku100DragChannels.has(ch) && !nodes.isKU100mode) {
+    _updateDragPannerGain(ch, nodes, audioState.ctx.currentTime);
+    return;
+  }
   const target = _getChannelTargetGain(ch);
   gainNode.gain.cancelScheduledValues(audioState.ctx.currentTime);
   gainNode.gain.setTargetAtTime(target, audioState.ctx.currentTime, 0.03);
@@ -5808,6 +5768,7 @@ function stopChannelAudio(ch) {
   }
   _removeAnalyser(ch);
   audioState.playingChannels.delete(ch);
+  _ku100DragChannels.delete(ch);
   // NOTE: channelSessions[ch] intentionally NOT deleted here.
   // Monotonic counter prevents token collisions in rapid stop+restart overlaps.
   // Reset myNoise variant tracking for this channel
@@ -6074,12 +6035,29 @@ function updatePlayingPannerPosition(ch) {
   // Use world position of speaker — Web Audio computes vector from listener to source
   const spk = speakerObjects[ch];
   if (!spk) return;
-  const t = getAudioContext().currentTime + 0.02;
+  const now = getAudioContext().currentTime;
+  const t = now + 0.02;
   nodes.panner.positionX.linearRampToValueAtTime(spk.position.x, t);
   nodes.panner.positionY.linearRampToValueAtTime(spk.position.y, t);
   nodes.panner.positionZ.linearRampToValueAtTime(spk.position.z, t);
   // Also sync listener position
   _syncWebAudioListener();
+  if (_ku100DragChannels.has(ch)) _updateDragPannerGain(ch, nodes, now);
+}
+
+function _dragPannerTargetGain(ch) {
+  const {az, el} = getSpeakerAnglesInHeadFrame(ch);
+  const sofaLevel = _sofaLevels.get(_ku100FindNearest(az, el));
+  const pannerLevel = _pannerLevel(ku100State.pannerLevels, az, el);
+  return _getChannelTargetGain(ch, false) * (sofaLevel ?? pannerLevel) / pannerLevel;
+}
+
+function _updateDragPannerGain(ch, nodes, now) {
+  const param = nodes._gainNode.gain;
+  // During the fade, update the target at the same time as the previous
+  // target event so the linear ramp to that point stays scheduled.
+  if (now > nodes.dragCrossfadeEnd) param.cancelScheduledValues(now);
+  param.setTargetAtTime(_dragPannerTargetGain(ch), Math.max(now, nodes.dragCrossfadeEnd), 0.03);
 }
 
 // Swap the KU100 convolver cleanly with a short crossfade — called only on drag-end
@@ -6089,11 +6067,7 @@ function _startOneChannelKU100only(ch, buf, offset) {
   if (!speakerObjects[ch]) return;
   const ctx = getAudioContext();
   const gainNode = ctx.createGain();
-  // Solo fix: start at _getChannelTargetGain so non-soloed channels have gain=0
-  // but a live node. KU100 correction + distance are applied by the setTimeout
-  // _applyChannelGain(ch) call below — they override this initial value.
-  gainNode.gain.value = _getChannelTargetGain(ch);
-  // Distance applied via _applyChannelGain after start
+  gainNode.gain.value = _getChannelTargetGain(ch, true);
   const source = ctx.createBufferSource();
   source.buffer = audioState.channelRawBuffers.get(ch) || buf; // always use raw for routing
   source.loop   = audioState.channelLoop.has(ch);
@@ -6108,8 +6082,8 @@ function _startOneChannelKU100only(ch, buf, offset) {
   const {az, el} = getSpeakerAnglesInHeadFrame(ch);
   const irBuf = _ku100FindNearest(az, el);
   const conv  = ctx.createConvolver();
-  conv.buffer    = irBuf;
-  conv.normalize = true;
+  conv.normalize = false;
+  conv.buffer = irBuf;
   gainNode.connect(conv);
   conv.connect(_playerMasterGain || ctx.destination);
   if (resonanceState.enabled && resonanceState.sendBus)
@@ -6118,7 +6092,6 @@ function _startOneChannelKU100only(ch, buf, offset) {
   source.start(ctx.currentTime + 0.02, offset);
   audioState.channelNodes.set(ch, { source, gain: gainNode, panner: conv, extras: [], _gainNode: gainNode, isKU100mode: true });
   audioState.playingChannels.add(ch);
-  setTimeout(() => _applyChannelGain(ch), 30); // apply distance + solo/mute/vol
 
   // Per-channel session token (mirrors _ku100CrossfadeRestart convention).
   const chToken = (audioState.channelSessions.get(ch) || 0) + 1;
@@ -6173,7 +6146,7 @@ function _ku100CrossfadeRestart(ch, buf, offset) {
   if (!speakerObjects[ch] || !buf) return;
   const ctx  = getAudioContext();
   const dest = _playerMasterGain || ctx.destination;
-  const tgt  = _getChannelTargetGain(ch);
+  const tgt  = _getChannelTargetGain(ch, true);
   const t    = ctx.currentTime + 0.002;
 
   const oldNodes = audioState.channelNodes.get(ch);
@@ -6196,7 +6169,7 @@ function _ku100CrossfadeRestart(ch, buf, offset) {
 
   const {az, el} = getSpeakerAnglesInHeadFrame(ch);
   const newConv = ctx.createConvolver();
-  newConv.normalize = true; newConv.buffer = _ku100FindNearest(az, el);
+  newConv.normalize = false; newConv.buffer = _ku100FindNearest(az, el);
   newGain.connect(newConv); newConv.connect(dest);
   if (resonanceState.enabled && resonanceState.sendBus) newGain.connect(resonanceState.sendBus);
 
@@ -6234,23 +6207,23 @@ function _ku100CrossfadeRestart(ch, buf, offset) {
 // SOFA→PannerNode crossfade (keep existing source, swap convolver for panner)
 function _xfadeToPanner(ch) {
   const nodes = audioState.channelNodes.get(ch);
-  if (!nodes?.source) return;
-  const ctx  = getAudioContext();
+  if (!nodes?.source || !nodes.isKU100mode || !speakerObjects[ch]) return false;
+  const ctx = getAudioContext();
   const dest = _playerMasterGain || ctx.destination;
-  const t    = ctx.currentTime;
-  nodes.isKU100mode = false;  // must be false before _getChannelTargetGain so ku100corr=1.0
-  const tgt = _getChannelTargetGain(ch);
+  const t = ctx.currentTime;
+  const {az, el} = getSpeakerAnglesInHeadFrame(ch);
+  const sofaLevel = _sofaLevels.get(nodes.panner.buffer);
+  const pannerLevel = _pannerLevel(ku100State.pannerLevels, az, el);
 
-  // New gain + panner, starting silent
   const newGain = ctx.createGain(); newGain.gain.value = 0;
-  const {az, el, dist} = getSpeakerAngles(ch);
-  const azR = az*Math.PI/180, elR = el*Math.PI/180, r = Math.max(0.5, dist);
   const panner = ctx.createPanner();
   panner.panningModel = 'HRTF'; panner.distanceModel = 'inverse';
-  panner.refDistance = 1; panner.maxDistance = 20; panner.rolloffFactor = 0.5;
-  panner.positionX.value =  r*Math.sin(azR)*Math.cos(elR);
-  panner.positionY.value =  r*Math.sin(elR);
-  panner.positionZ.value = -r*Math.cos(azR)*Math.cos(elR);
+  panner.refDistance = 1; panner.maxDistance = 20; panner.rolloffFactor = DISTANCE_ROLLOFF;
+  const {x, y, z} = speakerObjects[ch].position;
+  panner.positionX.value = x;
+  panner.positionY.value = y;
+  panner.positionZ.value = z;
+  _syncWebAudioListener();
 
   // Route through existing extract nodes so L/R switching keeps working.
   // Extract nodes (splitter→gainL/gainR→merger) stay live; only downstream
@@ -6264,15 +6237,10 @@ function _xfadeToPanner(ch) {
   newGain.connect(panner); panner.connect(dest);
   if (resonanceState.enabled && resonanceState.sendBus) newGain.connect(resonanceState.sendBus);
 
-  // Fade old KU100 gain out, new panner gain in
   const oldGn = nodes._gainNode || nodes.gain;
-  if (oldGn) {
-    oldGn.gain.cancelScheduledValues(t);
-    oldGn.gain.setValueAtTime(oldGn.gain.value || 0, t);
-    oldGn.gain.linearRampToValueAtTime(0, t + XFADE_TIME);
-  }
-  newGain.gain.setValueAtTime(0, t);
-  newGain.gain.linearRampToValueAtTime(tgt, t + XFADE_TIME);
+  const matched = oldGn.gain.value * (sofaLevel ?? pannerLevel) /
+    (pannerLevel * _distanceGain(ch));
+  _crossfadeSpatialGain(oldGn, newGain, matched, t);
 
   // Capture stale references BEFORE nodes are updated so the cleanup
   // setTimeout (35ms later) operates on the correct old nodes, not the new ones.
@@ -6287,7 +6255,20 @@ function _xfadeToPanner(ch) {
 
   nodes._gainNode = newGain; nodes.gain = newGain;
   nodes.panner = panner;
-  // channelExtractNodes unchanged — same splitter/gainL/gainR/merger, new downstream
+  nodes.isKU100mode = false;
+  nodes.dragCrossfadeEnd = t + XFADE_TIME;
+  _updateDragPannerGain(ch, nodes, t);
+  _attachAnalyser(ch, newGain);
+  return true;
+}
+
+// Match spatializer levels during the short crossfade.
+function _crossfadeSpatialGain(oldGain, newGain, matched, time) {
+  oldGain.gain.cancelScheduledValues(time);
+  oldGain.gain.setValueAtTime(oldGain.gain.value, time);
+  oldGain.gain.linearRampToValueAtTime(0, time + XFADE_TIME);
+  newGain.gain.setValueAtTime(0, time);
+  newGain.gain.linearRampToValueAtTime(matched, time + XFADE_TIME);
 }
 
 // PannerNode→SOFA crossfade (keep existing source, swap panner for convolver)
@@ -6297,16 +6278,13 @@ function _xfadeToKU100(ch) {
   const ctx  = getAudioContext();
   const dest = _playerMasterGain || ctx.destination;
   const t    = ctx.currentTime;
-  // Set isKU100mode NOW so _getChannelTargetGain includes the KU100 gain
-  // correction (1.5x) and distance factor. Without this the new chain fades in
-  // at 0.82*vol (Panner level) instead of 0.82*vol*1.5*dist — i.e. too quiet.
-  nodes.isKU100mode = true;
-  const tgt  = _getChannelTargetGain(ch);
+  if (ch === 'LFE') return;
+  const tgt = _getChannelTargetGain(ch, true);
 
   const newGain = ctx.createGain(); newGain.gain.value = 0;
   const {az, el} = getSpeakerAnglesInHeadFrame(ch);
   const newConv = ctx.createConvolver();
-  newConv.normalize = true; newConv.buffer = _ku100FindNearest(az, el);
+  newConv.normalize = false; newConv.buffer = _ku100FindNearest(az, el);
   // Route through existing extract nodes so L/R switching keeps working.
   const _k2ExtN = audioState.channelExtractNodes.get(ch);
   if (_k2ExtN) {
@@ -6318,13 +6296,14 @@ function _xfadeToKU100(ch) {
   if (resonanceState.enabled && resonanceState.sendBus) newGain.connect(resonanceState.sendBus);
 
   const oldGn = nodes._gainNode || nodes.gain;
-  if (oldGn) {
-    oldGn.gain.cancelScheduledValues(t);
-    oldGn.gain.setValueAtTime(oldGn.gain.value || 0, t);
-    oldGn.gain.linearRampToValueAtTime(0, t + XFADE_TIME);
-  }
-  newGain.gain.setValueAtTime(0, t);
-  newGain.gain.linearRampToValueAtTime(tgt, t + XFADE_TIME);
+  const sofaLevel = _sofaLevels.get(newConv.buffer);
+  const pannerLevel = _pannerLevel(ku100State.pannerLevels, az, el);
+  const matched = !nodes.isKU100mode && sofaLevel > 0
+    ? oldGn.gain.value * _distanceGain(ch) * pannerLevel / sofaLevel
+    : tgt;
+  _crossfadeSpatialGain(oldGn, newGain, matched, t);
+  // Smooth any residual mismatch when releasing before the panner has settled.
+  newGain.gain.setTargetAtTime(tgt, t + XFADE_TIME, 0.03);
 
   const oldPanner = nodes.panner;   // old PannerNode (Browser HRTF)
   setTimeout(() => {
@@ -6341,8 +6320,8 @@ function _xfadeToKU100(ch) {
 }
 
 // ── KU100 Drag Mode ─────────────────────────────────────────────────
-// During drag: stop channel, restart with browser PannerNode (realtime-capable).
-// On mouseup: stop, restart with KU100 ConvolverNode at new position.
+// While dragging, crossfade to the realtime browser panner. On release,
+// crossfade back to the SOFA response at the new position.
 const _ku100DragChannels = new Set(); // channels currently in drag mode
 
 // Switch KU100 channel to PannerNode WITHOUT stopping the source (no gap/restart)
@@ -6367,34 +6346,19 @@ function _withGainDip(fn) {
 }
 
 function _ku100SwitchToPanner(ch) {
-  if (_ku100DragChannels.has(ch)) return;
-  const nodes = audioState.channelNodes.get(ch);
-  if (!nodes || !nodes._gainNode) return;
-  if (nodes.panner && typeof nodes.panner.positionX !== 'undefined') return;
-  _xfadeToPanner(ch);
-  _ku100DragChannels.add(ch);
+  if (!_ku100DragChannels.has(ch) && _xfadeToPanner(ch)) _ku100DragChannels.add(ch);
 }
 
 function _ku100ToDragMode(ch) {
-  if (_ku100DragChannels.has(ch)) return;
-  if (!audioState.playingChannels.has(ch)) return;
-  _xfadeToPanner(ch);
-  _ku100DragChannels.add(ch);
-  setTimeout(() => updatePlayingPannerPosition(ch), XFADE_TIME * 1000 + 15);
+  if (!_ku100DragChannels.has(ch) && _xfadeToPanner(ch)) {
+    _ku100DragChannels.add(ch);
+    setTimeout(() => updatePlayingPannerPosition(ch), XFADE_TIME * 1000 + 15);
+  }
 }
 
 function _ku100FromDragMode(ch) {
-  _ku100DragChannels.delete(ch);
-  if (!audioState.playingChannels.has(ch)) return;
-  // If source still running: crossfade chain in-place (no gap)
-  // If file-backed: use CrossfadeRestart for better sync
-  const buf = audioState.channelBuffers.get(ch);
-  const nodes = audioState.channelNodes.get(ch);
-  if (buf && nodes?.source) {
-    _xfadeToKU100(ch); // source keeps running, swap panner→conv
-  } else if (buf) {
-    _ku100CrossfadeRestart(ch, buf, playerGetElapsed());
-  }
+  if (!_ku100DragChannels.delete(ch) || !audioState.playingChannels.has(ch)) return;
+  _xfadeToKU100(ch);
 }
 
 // KU100: no runtime IR swap — IR is set once at channel start.
@@ -8075,7 +8039,7 @@ function playAllChannelFiles(startOffset, _boxOnly) {
       ctx.destination.channelCountMode = 'explicit';
       ctx.destination.channelInterpretation = 'speakers';
     } catch(_) {}
-    _playerMasterGain.connect(ctx.destination);
+    _connectPlayerOutput(ctx, _playerMasterGain);
   }
 
   const azMap = useVBAP ? getLayoutAzimuths() : {};
@@ -8151,18 +8115,14 @@ function playAllChannelFiles(startOffset, _boxOnly) {
       const {az, el} = getSpeakerAnglesInHeadFrame(ch);
       const irBuf = _ku100FindNearest(az, el);
       const conv  = ctx.createConvolver();
-      conv.buffer    = irBuf;
-      conv.normalize = true;
-      // Apply gain correction (pure HRTF calibration, no distance here)
-      const gc   = ku100State.gainCorrection || 1.5;
-      gainNode.gain.value = gainNode.gain.value * gc;
+      conv.normalize = false;
+      conv.buffer = irBuf;
+      gainNode.gain.value *= _distanceGain(ch);
       gainNode.connect(conv);
       conv.connect(_playerMasterGain);
       if (resonanceState.enabled && !!resonanceState.sendBus)
         gainNode.connect(resonanceState.sendBus);
       audioState.channelNodes.set(ch, { source, gain: gainNode, panner: conv, extras, _gainNode: gainNode, isKU100mode: true });
-      // Apply distance + solo/mute/vol — _getChannelTargetGain includes _distanceGain
-      setTimeout(() => _applyChannelGain(ch), 30);
       log(`🎧 KU100 ${ch} az:${az.toFixed(0)}° el:${el.toFixed(0)}° dist:${getSpeakerAngles(ch).dist.toFixed(1)}m`, 'ok');
     } else {
       // Browser HRTF mode: PannerNode — use world coordinates, listener synced separately
@@ -9479,18 +9439,17 @@ function _playTestSignal(ch) {
     audioState.channelNodes.set(ch, { source: sigNode, gain: gainNode, panner: null, extras: [] });
   } else if (ku100State.active && ku100State.entries.length && ch !== 'LFE') {
     // KU100 SOFA path for test signals
-    if (!_playerMasterGain) {
+    if (!_limitedPlayerMasters.has(_playerMasterGain)) {
       _playerMasterGain = ctx.createGain();
       _playerMasterGain.gain.value = parseFloat(document.getElementById('playerVolume')?.value || 0.8);
-      _playerMasterGain.connect(ctx.destination);
+      _connectPlayerOutput(ctx, _playerMasterGain);
     }
-    const gc   = ku100State.gainCorrection || 1.5;
     const dGain = _distanceGain(ch);
-    gainNode.gain.value = 0.65 * gc * dGain * volMult;
+    gainNode.gain.value = 0.65 * dGain * volMult;
     const {az, el} = getSpeakerAnglesInHeadFrame(ch);
     const irBuf = _ku100FindNearest(az, el);
     const conv  = ctx.createConvolver();
-    conv.normalize = true; conv.buffer = irBuf;
+    conv.normalize = false; conv.buffer = irBuf;
     gainNode.connect(conv);
     conv.connect(_playerMasterGain);
     if (resonanceState.enabled && !!resonanceState.sendBus) gainNode.connect(resonanceState.sendBus);
@@ -10810,7 +10769,7 @@ const ku100State = {
   entries:  [],
   sampleRate: 48000,
   irLength:   256,
-  gainCorrection: 1.5,
+  gainCorrection: 1,
   fileName: null,   // original filename of loaded SOFA
 };
 
@@ -10902,7 +10861,12 @@ function toggleKU100Active() {
   log(ku100State.active ? '🎧 KU100 HRTF active' : '🎧 KU100 deactivated → browser HRTF', 'info');
 }
 
+let _sofaLoadId = 0;
+
 function clearKU100() {
+  _sofaLoadId++;
+  document.getElementById('ku100Progress').style.display = 'none';
+  document.getElementById('ku100LoadBtn').style.opacity = '1';
   ku100State.loaded  = false;
   ku100State.active  = false;
   ku100State.entries = [];
@@ -10922,6 +10886,7 @@ function clearKU100() {
 // Accepts any SOFA format (SimpleFreeFieldHRIR, MultiSpeakerBRIR, etc.)
 // and any sample rate — resampling happens automatically if needed.
 async function loadKU100SOFAFromFile(file) {
+  const loadId = ++_sofaLoadId;
   const progressEl = document.getElementById('ku100Progress');
   const barEl      = document.getElementById('ku100ProgressBar');
   const textEl     = document.getElementById('ku100ProgressText');
@@ -10943,12 +10908,14 @@ async function loadKU100SOFAFromFile(file) {
       h5wasmModule = await import('https://cdn.jsdelivr.net/npm/h5wasm/dist/esm/hdf5_hl.js');
     }
     await h5wasmModule.ready;
+    if (loadId !== _sofaLoadId) return;
     const h5 = h5wasmModule;
 
     barEl.style.width = '15%';
     textEl.textContent = 'Reading file…';
     if (!_welcomeSofaDone) _wdzProgress('wdzSofa', 1, 4, 'Reading file…');
     const ab    = await file.arrayBuffer();
+    if (loadId !== _sofaLoadId) return;
     const uint8 = new Uint8Array(ab);
 
     barEl.style.width = '25%';
@@ -10981,10 +10948,7 @@ async function loadKU100SOFAFromFile(file) {
     textEl.textContent = `Erstelle ${M} AudioBuffers…`;
     if (!_welcomeSofaDone) _wdzProgress('wdzSofa', 3, 4, `Building ${M} IRs…`);
 
-    ku100State.sampleRate = sr;
-    ku100State.irLength   = N;
-    ku100State.entries    = [];
-    ku100State.fileName   = file.name;
+    const entries = [];
 
     const audioCtx = getAudioContext();
     const needsResample = sr !== audioCtx.sampleRate;
@@ -11014,18 +10978,9 @@ async function loadKU100SOFAFromFile(file) {
       buf.copyToChannel(irR, 1);
 
       // Resample to AudioContext rate if needed — ConvolverNode requires matching rate
-      let finalBuf = buf;
-      if (sr !== audioCtx.sampleRate) {
-        const targetLen = Math.round(N * audioCtx.sampleRate / sr);
-        const offCtx = new OfflineAudioContext(2, targetLen, audioCtx.sampleRate);
-        const src = offCtx.createBufferSource();
-        src.buffer = buf;
-        src.connect(offCtx.destination);
-        src.start(0);
-        finalBuf = await offCtx.startRendering();
-      }
-
-      ku100State.entries.push({ az, el, buf: finalBuf });
+      const finalBuf = await _resampleSofaBuffer(buf, audioCtx.sampleRate);
+      if (loadId !== _sofaLoadId) return;
+      entries.push({ az, el, buf: finalBuf });
 
       if (m % step === 0) {
         const _pct = 70 + (m / M) * 25;
@@ -11036,61 +10991,13 @@ async function loadKU100SOFAFromFile(file) {
       }
     }
 
-    // Gain calibration vs Chrome HRTF
-    if (ku100State.entries.length > 0) {
-      try {
-        const SR = audioCtx.sampleRate;
-        const LEN = 4096;
-        const noise = audioCtx.createBuffer(1, LEN, SR);
-        const nd = noise.getChannelData(0);
-        for (let i = 0; i < LEN; i++) nd[i] = Math.random() * 2 - 1;
-        const calPositions = [
-          { az:   0, el: 0, px:  0, py: 0, pz: -1 },
-          { az:  90, el: 0, px:  1, py: 0, pz:  0 },
-          { az: -90, el: 0, px: -1, py: 0, pz:  0 },
-          { az: 180, el: 0, px:  0, py: 0, pz:  1 },
-        ];
-        function findNearest(az, el) {
-          return ku100State.entries.reduce((best, e) => {
-            const da = az - e.az, de = el - e.el;
-            return (da*da + de*de) < ((az-best.az)**2 + (el-best.el)**2) ? e : best;
-          }, ku100State.entries[0]);
-        }
-        async function measureRatio(pos) {
-          const entry = findNearest(pos.az, pos.el);
-          const offC = new OfflineAudioContext(2, LEN + entry.buf.length, SR);
-          const s1 = offC.createBufferSource(); s1.buffer = noise;
-          const cv = offC.createConvolver(); cv.normalize = true; cv.buffer = entry.buf;
-          s1.connect(cv); cv.connect(offC.destination); s1.start(0);
-          const rC = await offC.startRendering();
-          const dC = rC.getChannelData(0);
-          let rmsC = 0; for (let i=0;i<dC.length;i++) rmsC += dC[i]*dC[i];
-          rmsC = Math.sqrt(rmsC / dC.length);
-          const offP = new OfflineAudioContext(2, LEN, SR);
-          const s2 = offP.createBufferSource(); s2.buffer = noise;
-          const pan = offP.createPanner();
-          pan.panningModel = 'HRTF'; pan.distanceModel = 'inverse';
-          pan.refDistance = 1; pan.rolloffFactor = 0.0001;
-          pan.positionX.value = pos.px; pan.positionY.value = pos.py; pan.positionZ.value = pos.pz;
-          s2.connect(pan); pan.connect(offP.destination); s2.start(0);
-          const rP = await offP.startRendering();
-          const dP = rP.getChannelData(0);
-          let rmsP = 0; for (let i=0;i<dP.length;i++) rmsP += dP[i]*dP[i];
-          rmsP = Math.sqrt(rmsP / dP.length);
-          return (rmsC > 0.0001 && rmsP > 0.0001) ? rmsP / rmsC : null;
-        }
-        const ratios = (await Promise.all(calPositions.map(measureRatio))).filter(r => r !== null);
-        ratios.sort((a,b) => a-b);
-        const median = ratios.length % 2 === 0
-          ? (ratios[ratios.length/2-1] + ratios[ratios.length/2]) / 2
-          : ratios[Math.floor(ratios.length/2)];
-        ku100State.gainCorrection = median * 1.778;
-        log(`SOFA calibration: ${ratios.map(r=>r.toFixed(2)).join(', ')} → ${ku100State.gainCorrection.toFixed(3)}x`, 'ok');
-      } catch(e) {
-        ku100State.gainCorrection = 1.5;
-        log(`SOFA calibration failed (${e.message}), fallback 1.5x`, 'warn');
-      }
-    }
+    if (!entries.length) throw new Error('SOFA has no impulse responses');
+    const pannerLevels = await _measurePannerLevels(audioCtx.sampleRate);
+    if (loadId !== _sofaLoadId) return;
+    const gainCorrection = _scaleSofaEntries(entries, pannerLevels);
+    Object.assign(ku100State, { entries, pannerLevels, gainCorrection,
+      sampleRate: sr, irLength: N, fileName: file.name });
+    log(`SOFA calibration: fixed gain ×${gainCorrection.toFixed(3)}`, 'ok');
 
     barEl.style.width = '100%';
     textEl.textContent = `✓ ${M} HRTFs loaded (${N} taps @ ${sr}Hz)`;
@@ -11108,7 +11015,9 @@ async function loadKU100SOFAFromFile(file) {
 
     _ku100UpdateUI();
     log(`🎧 SOFA: ${file.name} — ${M} Richtungen, ${N} taps @ ${sr}Hz`, 'ok');
-    setTimeout(() => { progressEl.style.display = 'none'; }, 2000);
+    setTimeout(() => {
+      if (loadId === _sofaLoadId) progressEl.style.display = 'none';
+    }, 2000);
     // Welcome overlay: mark SOFA zone as loaded
     if (!_welcomeSofaDone) _welcomeMarkSofaLoaded(file.name);
 
@@ -11121,14 +11030,30 @@ async function loadKU100SOFAFromFile(file) {
       if (audioState.channelBuffers.size > 0) playAllChannelFiles(offset, audioState.boxPlayChannel || undefined);
     }
   } catch(err) {
+    if (loadId !== _sofaLoadId) return;
     barEl.style.width = '100%';
     barEl.style.background = 'var(--accent2)';
     textEl.textContent = '✗ Error: ' + err.message;
     log('SOFA Ladefehler: ' + err.message, 'err');
     console.error('SOFA error:', err);
-    setTimeout(() => { progressEl.style.display = 'none'; barEl.style.background = 'var(--accent3)'; }, 4000);
+    setTimeout(() => {
+      if (loadId !== _sofaLoadId) return;
+      progressEl.style.display = 'none';
+      barEl.style.background = 'var(--accent3)';
+    }, 4000);
   }
   if (loadBtn) loadBtn.style.opacity = '1';
+}
+
+async function _resampleSofaBuffer(buf, sampleRate) {
+  if (buf.sampleRate === sampleRate) return buf;
+  const length = Math.max(1, Math.round(buf.length * sampleRate / buf.sampleRate));
+  const ctx = new OfflineAudioContext(2, length, sampleRate);
+  const source = ctx.createBufferSource();
+  source.buffer = buf;
+  source.connect(ctx.destination);
+  source.start();
+  return ctx.startRendering();
 }
 
 async function loadKU100SOFA(input) {
@@ -11141,22 +11066,149 @@ async function loadKU100SOFA(input) {
 // ── HRTF Lookup: find nearest IR for a given azimuth + elevation ────
 function _ku100FindNearest(azDeg, elDeg) {
   if (!ku100State.entries.length) { log('⚠ KU100: entries leer!', 'warn'); return null; }
-  // SADIE convention: az anti-clockwise from front, el positive=up
-  // Our convention: az clockwise from front
-  // Convert: SADIE_az = -azDeg (mod 360)
-  const targetAz = ((-azDeg) % 360 + 360) % 360;
-  const targetEl = elDeg;
+  return _sofaNearest(ku100State.entries, -azDeg, elDeg).buf;
+}
 
-  let bestIdx = 0, bestDist = Infinity;
-  for (let i = 0; i < ku100State.entries.length; i++) {
-    const e   = ku100State.entries[i];
-    const daz = targetAz - e.az;
-    const del = targetEl - e.el;
-    // Weighted: elevation matters more for naturalness
-    const d   = daz * daz + del * del * 1.5;
-    if (d < bestDist) { bestDist = d; bestIdx = i; }
+function _directionVector(az, el) {
+  const a = az * Math.PI / 180, e = el * Math.PI / 180;
+  return [Math.cos(e) * Math.cos(a), Math.cos(e) * Math.sin(a), Math.sin(e)];
+}
+
+function _nearestDirection(entries, az, el) {
+  const [x, y, z] = _directionVector(az, el);
+  let best = entries[0], bestDot = -Infinity;
+  for (const entry of entries) {
+    const [ex, ey, ez] = entry.direction;
+    const dot = x * ex + y * ey + z * ez;
+    if (dot > bestDot) { best = entry; bestDot = dot; }
   }
-  return ku100State.entries[bestIdx].buf;
+  return best;
+}
+
+function _irEnergy(buffer, ear) {
+  let energy = 0;
+  for (const sample of buffer.getChannelData(ear)) energy += sample * sample;
+  return energy;
+}
+
+const _sofaAzimuthSigns = new WeakMap();
+function _sofaAzimuthSign(entries) {
+  if (!_sofaAzimuthSigns.has(entries)) {
+    for (const entry of entries) entry.direction = _directionVector(entry.az, entry.el);
+    const side = _nearestDirection(entries, 90, 0).buf;
+    _sofaAzimuthSigns.set(entries, _irEnergy(side, 1) > _irEnergy(side, 0) ? -1 : 1);
+  }
+  return _sofaAzimuthSigns.get(entries);
+}
+
+// Shared convention: positive azimuth points left.
+function _sofaNearest(entries, az, el) {
+  return _nearestDirection(entries, az * _sofaAzimuthSign(entries), el);
+}
+
+// Stereo RMS response to white noise is proportional to the impulse energy.
+const _sofaLevels = new WeakMap();
+const SOFA_PANNER_STEP = 30;
+const _pannerLevelCache = new Map();
+
+function _measurePannerLevels(sampleRate) {
+  if (!_pannerLevelCache.has(sampleRate)) {
+    const measure = async () => {
+      const grid = [];
+      for (let el = -90; el <= 90; el += SOFA_PANNER_STEP) {
+        const row = [];
+        for (let az = 0; az < 360; az += SOFA_PANNER_STEP) {
+          row.push((async () => {
+            const [front, right, up] = _directionVector(az, el);
+            const ctx = new OfflineAudioContext(2, Math.ceil(sampleRate * 0.1), sampleRate);
+            const src = ctx.createBufferSource();
+            src.buffer = ctx.createBuffer(1, 1, sampleRate);
+            src.buffer.getChannelData(0)[0] = 1;
+            const pan = ctx.createPanner();
+            pan.panningModel = 'HRTF';
+            pan.rolloffFactor = 0;
+            pan.positionX.value = right;
+            pan.positionY.value = up;
+            pan.positionZ.value = -front;
+            src.connect(pan).connect(ctx.destination);
+            src.start(0.02);
+            const response = await ctx.startRendering();
+            const level = Math.sqrt((_irEnergy(response, 0) + _irEnergy(response, 1)) / 2);
+            if (!(level > 0 && Number.isFinite(level))) throw new Error('Invalid browser HRTF response');
+            return level;
+          })());
+        }
+        grid.push(await Promise.all(row));
+      }
+      return grid;
+    };
+    _pannerLevelCache.set(sampleRate, measure().catch(err => {
+      _pannerLevelCache.delete(sampleRate);
+      throw err;
+    }));
+  }
+  return _pannerLevelCache.get(sampleRate);
+}
+
+function _pannerLevel(grid, az, el) {
+  const x = ((az % 360 + 360) % 360) / SOFA_PANNER_STEP;
+  const y = (Math.max(-90, Math.min(90, el)) + 90) / SOFA_PANNER_STEP;
+  const col = Math.floor(x), row = Math.floor(y);
+  const nextCol = (col + 1) % grid[row].length;
+  const nextRow = Math.min(row + 1, grid.length - 1);
+  const alongAz = r => grid[r][col] + (grid[r][nextCol] - grid[r][col]) * (x - col);
+  return alongAz(row) + (alongAz(nextRow) - alongAz(row)) * (y - row);
+}
+
+function _scaleSofaEntries(entries, pannerLevels) {
+  let maxEarLevel = 0;
+  for (const {buf} of entries) {
+    const left = _irEnergy(buf, 0), right = _irEnergy(buf, 1);
+    maxEarLevel = Math.max(maxEarLevel, Math.sqrt(Math.max(left, right)));
+    _sofaLevels.set(buf, Math.sqrt((left + right) / 2));
+  }
+  if (!(maxEarLevel > 0 && Number.isFinite(maxEarLevel))) throw new Error('Invalid or silent SOFA impulse responses');
+
+  const ratios = [0, 90, -90, 180].map(az => {
+    const level = _sofaLevels.get(_sofaNearest(entries, -az, 0).buf);
+    return _pannerLevel(pannerLevels, az, 0) / level;
+  }).filter(Number.isFinite).sort((a, b) => a - b);
+  const middle = Math.floor(ratios.length / 2);
+  const median = (ratios[Math.floor((ratios.length - 1) / 2)] + ratios[middle]) / 2;
+  // Leave headroom for the strongest ear. The output compressor catches
+  // transient peaks and sums of multiple sources.
+  const gain = Math.min(median || Infinity, 0.55 / maxEarLevel);
+  for (const {buf} of entries) {
+    for (let ear = 0; ear < 2; ear++) {
+      const samples = buf.getChannelData(ear);
+      for (let i = 0; i < samples.length; i++) samples[i] *= gain;
+    }
+    _sofaLevels.set(buf, _sofaLevels.get(buf) * gain);
+  }
+  return gain;
+}
+
+const _limitedPlayerMasters = new WeakSet();
+
+function _connectPlayerOutput(ctx, master) {
+  if (!ku100State.active) {
+    master.connect(ctx.destination);
+    return;
+  }
+  const limiter = ctx.createDynamicsCompressor();
+  limiter.threshold.value = -1;
+  limiter.knee.value = 0;
+  limiter.ratio.value = 20;
+  limiter.attack.value = 0.003;
+  limiter.release.value = 0.1;
+  // Web Audio applies automatic makeup based on the static curve at 0 dBFS.
+  // With a hard knee, that curve is linear in dB above the threshold.
+  const fullRangeDb = limiter.threshold.value * (1 - 1 / limiter.ratio.value);
+  const fullRangeGain = Math.pow(10, fullRangeDb / 20);
+  const makeupCompensation = ctx.createGain();
+  makeupCompensation.gain.value = Math.pow(fullRangeGain, 0.6);
+  master.connect(limiter).connect(makeupCompensation).connect(ctx.destination);
+  _limitedPlayerMasters.add(master);
 }
 
 // ── KU100 channel playback ────────────────────────────────────────────
@@ -11175,9 +11227,9 @@ function _startOneChannelKU100(ch, sourceBuf, offset, gainNode) {
   } catch(_) {}
 
   const conv     = ctx.createConvolver();
-  conv.buffer    = irBuf;
-  conv.normalize = true;
-  conv.connect(ctx.destination);
+  conv.normalize = false;
+  conv.buffer = irBuf;
+  conv.connect(_playerMasterGain || ctx.destination);
   gainNode.connect(conv);
 
   if (resonanceState.enabled && resonanceState.sendBus)
@@ -11203,7 +11255,7 @@ async function exportBinauralMix() {
   log('🎧 Browser-Export gestartet…', 'info');
 
   try {
-    const SR       = 48000;
+    const SR = 48000;
     const duration = audioState.masterDuration;
     if (duration <= 0) { log('Export: duration = 0 — load and play files first', 'warn'); return; }
 
@@ -11234,13 +11286,9 @@ async function exportBinauralMix() {
         const irBuf    = _ku100FindNearest(az, el);
         if (irBuf) {
           const conv = offCtx.createConvolver();
-          // Copy IR into offline context buffer
-          const irOff = offCtx.createBuffer(irBuf.numberOfChannels, irBuf.length, irBuf.sampleRate);
-          for (let c = 0; c < irBuf.numberOfChannels; c++)
-            irOff.copyToChannel(irBuf.getChannelData(c), c);
-          conv.buffer    = irOff;
-          conv.normalize = true;
-          gain.gain.value *= (ku100State.gainCorrection || 1.5);
+          conv.normalize = false;
+          conv.buffer = await _resampleSofaBuffer(irBuf, SR);
+          gain.gain.value *= _distanceGain(ch);
           gain.connect(conv);
           conv.connect(masterGain);
         } else {
@@ -11291,6 +11339,18 @@ async function exportBinauralMix() {
 
     log(`  Rendering ${duration.toFixed(1)}s @ ${SR}Hz${wantReverb ? ' + Hall' : ''}…`, 'info');
     const rendered = await offCtx.startRendering();
+    const channelsData = Array.from({ length: rendered.numberOfChannels },
+      (_, channel) => rendered.getChannelData(channel));
+    let peak = 0;
+    for (const samples of channelsData) {
+      for (const sample of samples) peak = Math.max(peak, Math.abs(sample));
+    }
+    if (peak > 1) {
+      for (const samples of channelsData) {
+        for (let i = 0; i < samples.length; i++) samples[i] /= peak;
+      }
+      log(`Export peak +${(20 * Math.log10(peak)).toFixed(2)} dBFS — normalized to 0 dBFS`, 'warn');
+    }
 
     // WAV export — format from radio buttons
     const fmt      = document.querySelector('input[name="exportFmt"]:checked')?.value || 'wav';
@@ -13038,11 +13098,8 @@ window.addEventListener('load', () => {
   TARGETS['716'] = TARGETS['714'].concat([['TRL',150,45],['TRR',-150,45]]);
   const KEY = 'ashCalibration_v1';
   const st = { layout: '716', idx: 0, ch: {}, done: {}, playing: false, ab: false, src: null, voice: null,
-               out: null, flip: false, vecs: null, norm: 1, elMin: -45, elMax: 60, sofaName: '' };
+               out: null, entries: null, norm: 1, elMin: -45, elMax: 60, sofaName: '' };
   const wrap = a => { a = ((a % 360) + 540) % 360 - 180; return a === -180 ? 180 : a; };
-  const unit = (az, el) => { const a = az * Math.PI / 180, e = el * Math.PI / 180;
-    return [Math.cos(e) * Math.cos(a), Math.cos(e) * Math.sin(a), Math.sin(e)]; };
-
   function load() { try { const s = JSON.parse(localStorage.getItem(KEY) || '{}');
     if (s.layout) st.layout = s.layout; st.ch = s.ch || {}; st.done = s.done || {}; } catch (_) {} }
   function save() { try { localStorage.setItem(KEY, JSON.stringify({ layout: st.layout, ch: st.ch, done: st.done })); } catch (_) {} }
@@ -13051,27 +13108,22 @@ window.addEventListener('load', () => {
   function pos(name) { const t = targets().find(x => x[0] === name);
     return st.ch[name] ? st.ch[name] : { az: t[1], el: t[2] }; }
 
-  // ── SOFA: same lookup as make_ir.py (unit vectors, largest dot product, L/R check at 90 deg) ──
   function prepSofa() {
-    const E = (typeof ku100State !== 'undefined' && ku100State.loaded) ? ku100State.entries : [];
-    if (!E.length) { st.vecs = null; return false; }
-    if (st.vecs && st.vecs.length === E.length && st.sofaName === ku100State.fileName) return true;
-    st.vecs = E.map(e => unit(e.az, e.el));
+    const entries = ku100State.loaded ? ku100State.entries : [];
+    if (!entries.length) { st.entries = null; return false; }
+    if (st.entries === entries) return true;
+    st.entries = entries;
     st.sofaName = ku100State.fileName || 'SOFA';
-    st.elMin = Math.max(-60, Math.min(...E.map(e => e.el)));
-    st.elMax = Math.min(90, Math.max(...E.map(e => e.el)));
-    const energy = (b, c) => { const d = b.getChannelData(c); let s = 0; for (let i = 0; i < d.length; i++) s += d[i] * d[i]; return s; };
-    const b90 = E[nearestRaw(90, 0)].buf;
-    st.flip = energy(b90, 1) > energy(b90, 0);
-    const bc = E[nearest(0, 0)].buf;
-    st.norm = 1 / Math.sqrt((energy(bc, 0) + energy(bc, 1)) / 2 + 1e-12);
+    st.elMin = entries.reduce((min, e) => Math.max(-60, Math.min(min, e.el)), 90);
+    st.elMax = entries.reduce((max, e) => Math.min(90, Math.max(max, e.el)), -90);
+    const center = _sofaNearest(entries, 0, 0).buf;
+    st.norm = 1 / Math.sqrt((_irEnergy(center, 0) + _irEnergy(center, 1)) / 2 + 1e-12);
     return true;
   }
-  function nearestRaw(az, el) { const u = unit(az, el); let best = 0, bv = -2;
-    st.vecs.forEach((v, i) => { const d = v[0] * u[0] + v[1] * u[1] + v[2] * u[2]; if (d > bv) { bv = d; best = i; } });
-    return best; }
-  function nearest(az, el) { return nearestRaw(st.flip ? -az : az, el); }
-  function sofaPoint(az, el) { const e = ku100State.entries[nearest(az, el)]; return { e, az: st.flip ? wrap(-e.az) : wrap(e.az), el: e.el }; }
+  function sofaPoint(az, el) {
+    const e = _sofaNearest(st.entries, az, el);
+    return { e, az: wrap(e.az * _sofaAzimuthSign(st.entries)), el: e.el };
+  }
 
   // ── audio ──
   function signalBuffer(ctx) {
@@ -13161,7 +13213,9 @@ window.addEventListener('load', () => {
     if (hasSofa) {
       const sp = sofaPoint(p.az, p.el);
       now += `  ·  SOFA-Punkt ${sp.az.toFixed(1)}° / ${sp.el.toFixed(1)}°`;
-      const dev = Math.acos(Math.max(-1, Math.min(1, unit(p.az, p.el).reduce((s, v, i) => s + v * unit(sp.az, sp.el)[i], 0)))) * 180 / Math.PI;
+      const measured = _directionVector(sp.az, sp.el);
+      const dot = _directionVector(p.az, p.el).reduce((sum, v, i) => sum + v * measured[i], 0);
+      const dev = Math.acos(Math.max(-1, Math.min(1, dot))) * 180 / Math.PI;
       if (dev > 3) hint = `Die SOFA hat hier keinen eigenen Messpunkt (${dev.toFixed(0)}° daneben) – ein höherer ASH-Export (High) misst feiner.`;
     }
     if (st.ab) hint = 'Du hörst gerade die Standardposition (B). Nochmal B drücken = deine Einstellung.';
@@ -13253,7 +13307,7 @@ window.addEventListener('load', () => {
     if (map[k]) { e.preventDefault(); e.stopImmediatePropagation(); map[k](); }
   }, true);
   // re-render when a SOFA finishes loading while the dialog is open
-  setInterval(() => { if (document.getElementById('calModal').style.display === 'block' && !st.vecs && prepSofa()) render(); }, 700);
+  setInterval(() => { if (document.getElementById('calModal').style.display === 'block' && st.entries !== ku100State.entries && prepSofa()) render(); }, 700);
 })();
 </script>
 
