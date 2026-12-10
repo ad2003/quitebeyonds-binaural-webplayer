@@ -9155,7 +9155,7 @@ async function loadMyNoise() {
   }
 
   // Load a-variants + extra b-files (7b-9b) for richer shuffle pool
-  statusEl.innerHTML = `✓ ${loaded} b-Varianten — lade a-Varianten + Extras…`;
+  statusEl.innerHTML = `✓ ${loaded} B variants loaded. Loading A variants and extras…`;
   let altLoaded = 0;
   const extraBuffers = []; // extra b-files that don't map to a channel
 
@@ -11289,7 +11289,7 @@ async function loadKU100SOFAFromFile(file) {
     const f = new h5.File('ku100.sofa', 'r');
 
     barEl.style.width = '40%';
-    textEl.textContent = 'Lese SourcePosition…';
+    textEl.textContent = 'Reading source positions…';
 
     const srcPos = f.get('SourcePosition').value;
     const M      = srcPos.length / 3;
