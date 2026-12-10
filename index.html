@@ -11171,17 +11171,22 @@ const _limitedPlayerMasters = new WeakSet();
 function _connectPlayerOutput(ctx, master) {
   if (!ku100State.active) {
     master.connect(ctx.destination);
-    return ctx.destination;
+    return;
   }
   const limiter = ctx.createDynamicsCompressor();
-  limiter.threshold.value = -6;
+  limiter.threshold.value = -1;
   limiter.knee.value = 0;
   limiter.ratio.value = 20;
   limiter.attack.value = 0.003;
   limiter.release.value = 0.1;
-  master.connect(limiter).connect(ctx.destination);
+  // Web Audio applies automatic makeup based on the static curve at 0 dBFS.
+  // With a hard knee, that curve is linear in dB above the threshold.
+  const fullRangeDb = limiter.threshold.value * (1 - 1 / limiter.ratio.value);
+  const fullRangeGain = Math.pow(10, fullRangeDb / 20);
+  const makeupCompensation = ctx.createGain();
+  makeupCompensation.gain.value = Math.pow(fullRangeGain, 0.6);
+  master.connect(limiter).connect(makeupCompensation).connect(ctx.destination);
   _limitedPlayerMasters.add(master);
-  return limiter;
 }
 
 // ── KU100 channel playback ────────────────────────────────────────────
@@ -11236,7 +11241,7 @@ async function exportBinauralMix() {
 
     const masterGain = offCtx.createGain();
     masterGain.gain.value = 0.85;
-    const output = _connectPlayerOutput(offCtx, masterGain);
+    masterGain.connect(offCtx.destination);
 
     for (const ch of channels) {
       const buf = audioState.channelBuffers.get(ch);
@@ -11307,11 +11312,23 @@ async function exportBinauralMix() {
       reverbGain.gain.value = wet;
       masterGain.connect(reverbGain);
       reverbGain.connect(convReverb);
-      convReverb.connect(output);
+      convReverb.connect(offCtx.destination);
     }
 
     log(`  Rendering ${duration.toFixed(1)}s @ ${SR}Hz${wantReverb ? ' + Hall' : ''}…`, 'info');
     const rendered = await offCtx.startRendering();
+    const channelsData = Array.from({ length: rendered.numberOfChannels },
+      (_, channel) => rendered.getChannelData(channel));
+    let peak = 0;
+    for (const samples of channelsData) {
+      for (const sample of samples) peak = Math.max(peak, Math.abs(sample));
+    }
+    if (peak > 1) {
+      for (const samples of channelsData) {
+        for (let i = 0; i < samples.length; i++) samples[i] /= peak;
+      }
+      log(`Export peak +${(20 * Math.log10(peak)).toFixed(2)} dBFS — normalized to 0 dBFS`, 'warn');
+    }
 
     // WAV export — format from radio buttons
     const fmt      = document.querySelector('input[name="exportFmt"]:checked')?.value || 'wav';
