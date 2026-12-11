@@ -2124,7 +2124,9 @@
 let scene, camera, renderer, clock;
 let roomGroup, speakerObjects = {}, listenerObject, screenObject, seatsGroup;
 let raycaster, mouse;
-let isDragging = false, dragObject = null, dragOffset = new THREE.Vector3(), _dragMoved = false;
+const DRAG_THRESHOLD_PX = 4;
+let isDragging = false, dragObject = null, _dragMoved = false;
+let dragStart = null, horizontalDrag = null;
 let orbitStart = null, orbitActive = false, orbitCenter = new THREE.Vector3(0,0,0);
 let panActive = false, panStart = null, cameraOffset = new THREE.Vector3();
 let selectedObject = null;
@@ -3727,6 +3729,44 @@ function getInteractableObjects() {
   return objs;
 }
 
+function passedDragThreshold(event, start) {
+  return Math.hypot(event.clientX - start.x, event.clientY - start.y) >= DRAG_THRESHOLD_PX;
+}
+
+function startHorizontalDrag(position) {
+  const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -position.y);
+  const hit = raycaster.ray.intersectPlane(plane, new THREE.Vector3());
+  return { plane, offset: hit?.sub(position), position: position.clone(), pointer: mouse.clone() };
+}
+
+function moveHorizontalDrag(position, halfWidth, halfDepth) {
+  if (!horizontalDrag) horizontalDrag = startHorizontalDrag(position);
+  const drag = horizontalDrag;
+  const hit = drag.offset && raycaster.ray.intersectPlane(drag.plane, new THREE.Vector3());
+  if (hit) hit.sub(drag.offset);
+  else drag.offset = null; // Use screen deltas from the last valid point.
+  const x = hit ? hit.x : drag.position.x + (mouse.x - drag.pointer.x) * room.w * 0.8;
+  const z = hit ? hit.z : drag.position.z - (mouse.y - drag.pointer.y) * room.d * 0.8;
+  position.x = Math.max(-halfWidth, Math.min(halfWidth, x));
+  position.z = Math.max(-halfDepth, Math.min(halfDepth, z));
+  if (hit) {
+    drag.position.copy(position);
+    drag.pointer.copy(mouse);
+  }
+}
+
+function startDragPreview(object) {
+  if (!_previewModeEnabled || !ku100State.active || !ku100State.entries.length || !audioState.hrtfEnabled) return;
+  const { type, channel } = object.userData;
+  if (type === 'speaker' && audioState.playingChannels.has(channel)) {
+    _setPreviewIndicator(true);
+    _ku100ToDragMode(channel);
+  } else if (type === 'listener') {
+    _setPreviewIndicator(true);
+    audioState.playingChannels.forEach(ch => _ku100SwitchToPanner(ch));
+  }
+}
+
 function onMouseDown(e) {
   const canvas = document.getElementById('threeCanvas');
   const rect = canvas.getBoundingClientRect();
@@ -3736,7 +3776,7 @@ function onMouseDown(e) {
   raycaster.setFromCamera(mouse, camera);
 
   // Check gizmo arrows first
-  if (gizmo && gizmo.visible) {
+  if (e.button === 0 && gizmo?.visible) {
     const gHits = raycaster.intersectObjects(gizmo.children, true);
     if (gHits.length > 0 && gizmoMouseDown(e, gHits[0].object)) return;
   }
@@ -3752,32 +3792,13 @@ function onMouseDown(e) {
       if (obj && obj.userData.draggable) {
         dragObject = obj;
         isDragging = true;
-        _dragMoved = false; // reset on each new drag
+        _dragMoved = false;
+        dragStart = { x: e.clientX, y: e.clientY };
+        dragMouse = dragStart;
+        horizontalDrag = startHorizontalDrag(obj.position);
         const nh = document.getElementById('normalHint');
         if (nh) nh.style.opacity = '0';
         selectObject(obj);
-        // KU100: switch affected channels to browser PannerNode for smooth realtime drag
-        if (ku100State.active && ku100State.entries.length && audioState.hrtfEnabled) {
-          const dragType = obj.userData.type;
-          const dragCh   = obj.userData.channel;
-          if (dragType === 'speaker' && dragCh && audioState.playingChannels.has(dragCh)) {
-            if (_previewModeEnabled) {
-              _setPreviewIndicator(true);
-              // Per-channel dip — only the dragged speaker
-              const nodes = audioState.channelNodes.get(dragCh);
-              const gn = nodes?._gainNode || nodes?.gain;
-              if (gn && audioState.ctx) {
-                _ku100ToDragMode(dragCh);
-              }
-            }
-          } else if (dragType === 'listener') {
-            if (_previewModeEnabled) {
-              _setPreviewIndicator(true);
-              // _ku100SwitchToPanner now crossfades internally — no outer dip needed
-              audioState.playingChannels.forEach(ch => _ku100SwitchToPanner(ch));
-            }
-          }
-        }
         e.preventDefault();
         return;
       }
@@ -3794,14 +3815,15 @@ function onMouseDown(e) {
 }
 
 function onMouseMove(e) {
-  if (gizmoMouseMove(e)) return;
   const canvas = document.getElementById('threeCanvas');
   const rect = canvas.getBoundingClientRect();
   mouse.x =  ((e.clientX - rect.left) / rect.width)  * 2 - 1;
   mouse.y = -((e.clientY - rect.top)  / rect.height) * 2 + 1;
 
-  // Hover tooltip
   raycaster.setFromCamera(mouse, camera);
+  if (gizmoMouseMove(e)) return;
+
+  // Hover tooltip
   const interactable = getInteractableObjects();
   const hits = raycaster.intersectObjects(interactable, true);
   const tt = document.getElementById('tooltip');
@@ -3882,10 +3904,13 @@ function onMouseMove(e) {
   }
 
   if (isDragging && dragObject) {
-    if (dragObject.userData.type === 'speaker' || dragObject.userData.type === 'listener') {
-      _dragMoved = true;
-    }
     dragMouse = { x: e.clientX, y: e.clientY };
+    const firstMove = !_dragMoved;
+    if (firstMove) {
+      if (!passedDragThreshold(e, dragStart)) return;
+      _dragMoved = true;
+      startDragPreview(dragObject);
+    }
     // Show axis hint
     const axHint = document.getElementById('axisHint');
     if (axHint) {
@@ -3900,10 +3925,11 @@ function onMouseMove(e) {
     const hw = room.w/2 - 0.3, hd = room.d/2 - 0.3;
 
     if (_dragAxisKey && dragObject.userData.type === 'speaker') {
+      horizontalDrag = null;
       // ── Axis-constrained drag (X/Y/Z key held) ──────────────
       if (!_dragAxisConstraintStart) {
         _dragAxisConstraintStart = dragObject.position.clone();
-        _dragMouseStart = { x: e.clientX, y: e.clientY };
+        _dragMouseStart = firstMove ? dragStart : dragMouse;
       }
       const dx = e.clientX - _dragMouseStart.x;
       const dy = e.clientY - _dragMouseStart.y;
@@ -3914,10 +3940,11 @@ function onMouseMove(e) {
       if (_dragAxisKey === 'z') pos.z = Math.max(-hd, Math.min(hd, pos.z + dx * scale));
       dragObject.position.copy(pos);
     } else if (_shiftDown && dragObject.userData.type === 'speaker') {
+      horizontalDrag = null;
       // ── Shift held = vertical plane (Y free, XZ locked) ─────
       if (!_dragAxisConstraintStart) {
         _dragAxisConstraintStart = dragObject.position.clone();
-        _dragMouseStart = { x: e.clientX, y: e.clientY };
+        _dragMouseStart = firstMove ? dragStart : dragMouse;
       }
       const dy = e.clientY - _dragMouseStart.y;
       dragObject.position.y = Math.max(0.1, Math.min(room.h - 0.1,
@@ -3925,24 +3952,7 @@ function onMouseMove(e) {
     } else {
       // ── Free drag on horizontal plane ───────────────────────
       _dragAxisConstraintStart = null;
-      const planeY = dragObject.position.y;
-      const plane = new THREE.Plane(new THREE.Vector3(0,1,0), -planeY);
-      raycaster.setFromCamera(mouse, camera);
-      const hit = new THREE.Vector3();
-      const intersected = raycaster.ray.intersectPlane(plane, hit);
-      if (intersected) {
-        dragObject.position.x = Math.max(-hw, Math.min(hw, hit.x));
-        dragObject.position.z = Math.max(-hd, Math.min(hd, hit.z));
-      } else {
-        // Fallback when camera angle is too flat: use screen-space delta
-        if (!_dragFallbackStart) {
-          _dragFallbackStart = { pos: dragObject.position.clone(), mx: mouse.x, mz: mouse.y };
-        }
-        const dmx = (mouse.x - _dragFallbackStart.mx) * room.w * 0.8;
-        const dmz = (mouse.y - _dragFallbackStart.mz) * room.d * 0.8;
-        dragObject.position.x = Math.max(-hw, Math.min(hw, _dragFallbackStart.pos.x + dmx));
-        dragObject.position.z = Math.max(-hd, Math.min(hd, _dragFallbackStart.pos.z - dmz));
-      }
+      moveHorizontalDrag(dragObject.position, hw, hd);
     }
 
     // Aim toward listener
@@ -4021,33 +4031,24 @@ function onMouseMove(e) {
 }
 
 function onMouseUp() {
-  if (gizmoMouseUp()) {}
+  gizmoMouseUp();
   _dragAxisKey = null;
   _dragAxisConstraintStart = null;
   const axHint = document.getElementById('axisHint');
   if (axHint) axHint.style.display = 'none';
-  // Wenn Listener verschoben wurde → alle Winkel neu berechnen
-
-
-  // Wenn Speaker verschoben wurde → Winkel an ASH zurückschreiben
-  if (isDragging && dragObject && dragObject.userData.type === 'speaker') {
-    if (ashSync.enabled) {
-      ashSyncWriteBack();
-    }
-  }
-
-  // Save position history when speaker drag ends
-  if (isDragging && dragObject && dragObject.userData.type === 'speaker') {
+  const moved = isDragging && _dragMoved;
+  if (moved && dragObject?.userData.type === 'speaker') {
+    if (ashSync.enabled) ashSyncWriteBack();
     const ch = dragObject.userData.channel;
     if (ch) _pushHistory(ch);
   }
   // KU100: on drag-end, update IR for new position
-  if (ku100State.active && ku100State.entries.length && audioState.hrtfEnabled) {
+  if (moved && ku100State.active && ku100State.entries.length && audioState.hrtfEnabled) {
     const dragType = dragObject?.userData?.type;
     const dragCh   = dragObject?.userData?.channel;
     const toSwitch = [];
 
-    if (!_previewModeEnabled && _dragMoved) {
+    if (!_previewModeEnabled) {
       // Preview OFF: only reload IR for the object that was moved
       const offset = playerGetElapsed();
       let chs = [];
@@ -4056,7 +4057,6 @@ function onMouseUp() {
       } else if (dragType === 'listener') {
         chs = [...audioState.playingChannels]; // listener moves = all channels affected
       }
-      if (!chs.length) { _dragMoved = false; } else {
       if (chs.length) {
         const withBuf  = chs.filter(ch => audioState.channelBuffers.has(ch));
         const testOnly = chs.filter(ch => !audioState.channelBuffers.has(ch));
@@ -4090,7 +4090,7 @@ function onMouseUp() {
             });
           }, 0);
         }
-      }} // end chs.length check
+      }
     } else {
       // Preview ON: was using PannerNode, switch back to KU100
       if (dragType === 'speaker' && dragCh && audioState.playingChannels.has(dragCh)) {
@@ -4109,7 +4109,10 @@ function onMouseUp() {
 
   isDragging = false;
   dragObject = null;
-  _dragFallbackStart = null;
+  horizontalDrag = null;
+  dragStart = null;
+  dragMouse = null;
+  _dragMoved = false;
   orbitActive = false;
   panActive = false;
   const nhUp = document.getElementById('normalHint');
@@ -4859,7 +4862,7 @@ let _gizmoShowTimeout = null;
 // Key-based axis constraint for drag
 let _dragAxisKey = null; // 'x', 'y', or 'z' when key held
 let _shiftDown = false;
-let _dragFallbackStart = null;
+let gizmoDragMoved = false;
 let _dragAxisConstraintStart = null;
 let _dragMouseStart = null;
 let dragMouse = null; // track current mouse position during drag
@@ -4895,11 +4898,15 @@ function gizmoMouseDown(e, hitObj) {
   gizmoAxis = obj.userData.gizmoAxis;
   gizmoDragStart = { x: e.clientX, y: e.clientY };
   gizmoPosStart = gizmoTarget.position.clone();
+  gizmoDragMoved = false;
+  if (gizmoAxis === 'ring') horizontalDrag = startHorizontalDrag(gizmoPosStart);
   return true;
 }
 
 function gizmoMouseMove(e) {
   if (!gizmoAxis || !gizmoTarget) return false;
+  if (!gizmoDragMoved && !passedDragThreshold(e, gizmoDragStart)) return true;
+  gizmoDragMoved = true;
   const dx = e.clientX - gizmoDragStart.x;
   const dy = e.clientY - gizmoDragStart.y;
   const pos = gizmoPosStart.clone();
@@ -4908,20 +4915,11 @@ function gizmoMouseMove(e) {
   if (gizmoAxis === 'ring') {
     if (_shiftDown) {
       // Shift + ring drag = vertical (Y)
+      horizontalDrag = null;
       pos.y = Math.max(0.1, Math.min(room.h - 0.1, pos.y - dy * 0.025));
     } else {
-      // Ring drag = horizontal plane (X/Z) via raycaster
-      const planeY = gizmoPosStart.y;
-      const plane = new THREE.Plane(new THREE.Vector3(0,1,0), -planeY);
-      raycaster.setFromCamera(mouse, camera);
-      const hit = new THREE.Vector3();
-      if (raycaster.ray.intersectPlane(plane, hit)) {
-        pos.x = Math.max(-hw, Math.min(hw, hit.x));
-        pos.z = Math.max(-hd, Math.min(hd, hit.z));
-      } else {
-        pos.x = Math.max(-hw, Math.min(hw, pos.x + dx * 0.02));
-        pos.z = Math.max(-hd, Math.min(hd, pos.z + dx * 0.02));
-      }
+      pos.copy(gizmoTarget.position);
+      moveHorizontalDrag(pos, hw, hd);
     }
   } else {
     const scale = 0.02;
@@ -4948,7 +4946,7 @@ function gizmoMouseMove(e) {
 function gizmoMouseUp() {
   if (gizmoAxis) {
     // Save position history when gizmo drag ends
-    if (gizmoTarget && gizmoTarget.userData.channel) {
+    if (gizmoDragMoved && gizmoTarget?.userData.channel) {
       _pushHistory(gizmoTarget.userData.channel);
     }
     gizmoAxis = null;
