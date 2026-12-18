@@ -266,6 +266,7 @@ function initialize() {
 
   function answer(higher) {
     if (!running || !ready) return;
+    $('up').disabled=$('down').disabled=true;
     ready=false;
     const t=next(), head=heads.get(t.id);
     Object.assign(t,{higher,correct:higher===(t.order[1]>t.order[0]),
