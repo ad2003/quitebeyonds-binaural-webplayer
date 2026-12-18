@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Blind head tournament · Spatial Audio Webplayer</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0b1019;color:#f3f7ff;font:16px/1.5 system-ui,sans-serif}
+main{width:min(960px,94%);margin:6vh auto}
+header,section{padding:clamp(18px,4vw,40px)}
+header{padding-bottom:18px}
+section{background:#131d2a;border:1px solid #2b394c;border-radius:20px}
+small,summary{color:#7cead9;letter-spacing:.06em}
+h1{font-size:clamp(28px,5vw,44px);line-height:1.1;margin:12px 0}
+p{color:#bbcadd}
+progress{width:100%;accent-color:#65dcca;height:12px}
+button,input{border:1px solid #435573;border-radius:12px;background:#203048;color:inherit;font:inherit;padding:12px 16px;margin:5px 0;max-width:100%}
+button,summary{cursor:pointer}
+button:hover:not(:disabled),button:focus-visible{border-color:#7cead9}
+button:disabled{opacity:.5;cursor:default}
+#go,#export{background:#79e5d2;color:#0b1828;font-weight:700}
+#choices button{width:48%;min-height:100px;font-size:1.3rem}
+table{border-collapse:collapse;width:100%;white-space:nowrap}
+td,th{text-align:left;padding:12px 8px;border-bottom:1px solid #34435a}
+td span{display:block;color:#a2bcd3;font-size:.84rem}
+img{width:min(43%,240px);margin:6px;border-radius:10px}
+#list input{width:65%}
+</style>
+<main>
+<header><small>SPATIAL AUDIO / LISTENING LAB</small><h1>Blind head tournament</h1>Shaker · ±3 dB · Headphones</header>
+<section>
+<form id="list"><input id="url" aria-label="Candidate list URL" value="./kandidaten.json" required> <button>Load candidate list</button></form>
+<h2 id="phase">Two sessions</h2>
+<progress id="progress" max="96" value="0"></progress>
+<p id="info" role="status">Compare height in front and behind. The best two advance to a fresh three-direction final.</p>
+<button id="go" hidden>Start</button>
+<div id="choices" hidden><button id="up">↑ Higher</button> <button id="down">↓ Lower</button></div>
+<button id="pause" hidden>Pause</button>
+<div id="results" hidden>
+<div style="overflow:auto"><table><thead><tr><th>Rank</th><th>Head</th><th>Front</th><th>Side</th><th>Rear</th></tr></thead><tbody id="rows"></tbody></table></div>
+<p>Top two: final only. Others: qualifying only. Adjusted two-sided p vs chance across six final tests (Holm). A low score may indicate reversed height. This does not test differences between heads.</p>
+<button id="export">Export JSON</button>
+<div id="gallery"></div>
+</div>
+<button id="reset" hidden>Restart tournament</button>
+</section>
+</main>
+<script type="module" src="./tournament.mjs"></script>
+</html>

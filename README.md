@@ -137,3 +137,35 @@ Third-party libraries (Three.js, Resonance Audio, h5wasm, Google Fonts) retain t
 | Distribute copies | License modifications under GPL-3.0 | Hold the author liable for damages |
 | Use privately | State significant changes made | Use the name "quitebeyond" for endorsement |
 
+
+### Blind head tournament
+
+Open **Blind head tournament** from the welcome screen, or serve
+`tournament.html?list=./kandidaten.json` from a secure origin (localhost works).
+No listener files or personal data are bundled. The manifest is a JSON object with a
+`candidates` array of eight unique entries, four per half. Example entry:
+
+```json
+{"id":"example","half":1,"first":"rear","file":"example.sofa","images":[]}
+```
+
+Paths resolve against the manifest on the same origin. Optional fields are
+`first` (front/rear), `images` (relative paths, shown only on request after the final)
+and `sha256` (lowercase hex). Serve h5wasm 0.7.3 ESM files hdf5_hl.js and
+hdf5_util.js next to the page or allow the pinned jsDelivr fallback.
+Use spherical SOFA HRIRs in degrees, positive azimuth left, 44.1 or 48 kHz, stereo,
+up to 4096 taps, with delays baked in. Test positions are 0, ±90 and 180 degrees
+at 0, 30 and 60 degrees elevation (±3 degrees). Use headphones without spatial effects.
+
+Qualifying compares all eight (six pairs each in front and behind). The top two
+advance regardless of half. The final starts fresh with 16 pairs per direction
+including sides (eight left and eight right). Compare the lowest accuracy first,
+then the next lowest. Exact ties use a pre-drawn lot. Each stimulus has independent
+uniform ±3 dB gain variation. Final p-values are exact two-sided binomial tests
+against chance with Holm adjustment over six tests. These describe performance
+on this task, not statistical superiority to another participant.
+
+Progress is stored after each answer in localStorage for this origin and candidate
+set. Keep the same browser profile, port and list. Do not run concurrent tabs.
+Escape pauses. Export the results as JSON before restarting.
+Run logic tests with `node --test tournament.test.mjs`.
